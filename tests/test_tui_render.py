@@ -13,6 +13,8 @@ add_scripts_path()
 from stash_tui.app import App  # noqa: E402
 from stash_tui.layout import layout  # noqa: E402
 from stash_tui.screens.base import Screen  # noqa: E402
+from stash_tui.screens.import_settings import ImportSettingsForm  # noqa: E402
+from stash_tui.screens.save_skill import SaveSkillForm  # noqa: E402
 from stash_tui.theme import PLAIN, SELECTED, TOKENS, Theme  # noqa: E402
 
 LIBRARY = Path("/srv/skill-library")
@@ -141,6 +143,24 @@ class FrameTests(unittest.TestCase):
         app = make_app()
         app.handle_key("q")
         self.assertFalse(app.running)
+
+    def test_save_section_opens_the_save_and_import_forms(self):
+        app = make_app()
+        app.handle_key("2")
+        self.assertEqual(app.section, 1)
+        self.assertIs(app.active_screen(), app.save_view)
+        for width in (80, 100):
+            text = render(app, width).text()
+            self.assertIn("Save a skill", text)
+            self.assertIn("Import settings", text)
+        app.handle_key("\t")  # focus the pane
+        app.handle_key("\n")
+        self.assertIsInstance(app.modals[-1], SaveSkillForm)
+        app.handle_key("\x1b")  # a clean form closes and is popped
+        self.assertEqual(app.modals, [])
+        app.handle_key("j")
+        app.handle_key("\n")
+        self.assertIsInstance(app.modals[-1], ImportSettingsForm)
 
     def test_modal_stack_receives_keys_and_renders(self):
         class Stub(Screen):

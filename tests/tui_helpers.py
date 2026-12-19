@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 from helpers import PROJECT
 
@@ -15,6 +18,18 @@ def add_scripts_path() -> None:
     sys.dont_write_bytecode = True
     if str(SCRIPTS) not in sys.path:
         sys.path.insert(0, str(SCRIPTS))
+
+
+@contextmanager
+def in_sandbox(case):
+    """Make in-process code see the same HOME, XDG and cwd as the CLI."""
+    previous = os.getcwd()
+    os.chdir(case.cwd)
+    try:
+        with mock.patch.dict(os.environ, case.env(), clear=True):
+            yield
+    finally:
+        os.chdir(previous)
 
 
 class OutOfBounds(IndexError):

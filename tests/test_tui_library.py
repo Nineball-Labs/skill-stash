@@ -8,6 +8,7 @@ nothing.
 
 from __future__ import annotations
 
+import curses
 import json
 import os
 import unittest
@@ -138,16 +139,18 @@ class ModelTests(LibraryCase):
         self.assertEqual([kind for kind, _ in model.groups()], ["setting"])
         self.assertEqual(model.cycle_kind(), None)
 
-    def test_sort_cycle_orders_by_name_kind_and_location(self):
+    def test_sort_cycle_orders_by_name_and_location_within_fixed_groups(self):
         self.save("alpha", install_to="~/z/alpha")
         self.save("beta", install_to="~/a/beta")
+        self.stash_settings(name="delta")
         model = self.model()
-        self.assertEqual(self.names(model), ["alpha", "beta"])
-        self.assertEqual(model.cycle_sort(), "kind")
-        self.assertEqual(self.names(model), ["alpha", "beta"])
+        # Groups always follow the CLI's kind order, whatever the sort is.
+        self.assertEqual([kind for kind, _ in model.groups()], ["skill", "setting"])
+        self.assertEqual(self.names(model), ["alpha", "beta", "delta"])
         self.assertEqual(model.cycle_sort(), "location")
-        self.assertEqual(self.names(model), ["beta", "alpha"])
+        self.assertEqual(self.names(model), ["beta", "alpha", "delta"])
         self.assertEqual(model.cycle_sort(), "name")
+        self.assertEqual(self.names(model), ["alpha", "beta", "delta"])
 
     def test_sort_by_location_breaks_ties_by_name(self):
         self.save("beta", install_to="~/same/beta")
@@ -296,6 +299,23 @@ class InstallTests(LibraryCase):
             view.handle("x")  # typing cannot change it
             self.assertEqual(form.destination, LIBRARY.common.tilde(live))
 
+    def test_blank_destination_is_refused_and_writes_nothing(self):
+        self.save("alpha")
+        catalog_path = self.lib / "catalog.json"
+        data = json.loads(catalog_path.read_text())
+        data["skills"][0].pop("install_to", None)  # an old or hand-edited record
+        catalog_path.write_text(json.dumps(data))
+        with in_sandbox(self):
+            view = self.view()
+            view.handle("i")
+            form = view.install
+            self.assertEqual(form.destination, "")
+            before = snapshot_tree(self.lib)
+            view.handle("\n")
+            self.assertIn("install target must not be empty", form.message)
+            self.assertEqual(snapshot_tree(self.lib), before)
+            self.assertFalse((self.lib / "skills" / "alpha" / "alpha").exists())
+
 
 class MembershipTests(LibraryCase):
     def test_multi_select_adds_and_removes_members(self):
@@ -364,6 +384,40 @@ class RenderTests(LibraryCase):
             ["alpha", "beta"],
         )
 
+    def test_filter_accepts_backspace_and_delete_keys(self):
+        self.save("alpha")
+        app = self.app()
+        app.handle_key("/")
+        app.handle_key("a")
+        app.handle_key("b")
+        app.handle_key(curses.KEY_BACKSPACE)
+        self.assertEqual(app.library_view.model.query, "a")
+        app.handle_key("b")
+        app.handle_key(curses.KEY_DC)
+        self.assertEqual(app.library_view.model.query, "a")
+
+    def test_detail_leaves_on_escape_and_q_is_the_app_quit_key(self):
+        self.save("alpha")
+        app = self.app()
+        app.handle_key("\n")
+        detail = app.library_view.detail
+        self.assertIsNotNone(detail)
+        # q is handled by the app (quit), never by the detail view.
+        self.assertIsNone(detail.handle("q"))
+        self.assertEqual(detail.handle("\x1b"), "back")
+
+    def test_membership_editor_captures_q_and_digits(self):
+        self.save("alpha")
+        self.add_preset("add", "frontend", "alpha")
+        app = self.app()
+        app.handle_key("p")
+        self.assertIsNotNone(app.library_view.membership)
+        app.handle_key("1")
+        self.assertEqual(app.section, 0)
+        app.handle_key("q")
+        self.assertTrue(app.running)
+        self.assertIsNotNone(app.library_view.membership)
+
     def test_detail_wraps_and_pages_long_lines(self):
         long_line = " ".join(["word"] * 80)
         body = "# Alpha\n" + long_line + "\n" + "\n".join(f"line {index}" for index in range(40)) + "\n"
@@ -387,6 +441,24 @@ class RenderTests(LibraryCase):
         canvas = FakeCanvas(80, 24, app.theme)
         app.render(canvas)
         self.assertIn(f"{pager.page_index()}/", canvas.text())
+
+
+class CatalogIsolationTests(unittest.TestCase):
+    def test_app_copies_the_caller_catalog(self):
+        catalog = {"skills": [{"name": "alpha"}], "presets": [{"name": "p", "skills": ["alpha"]}]}
+        app = App(Path("/srv/skill-library"), catalog, theme=Theme(no_color=True))
+        # Normalizing adds the missing keys to the app's copy, not the caller's.
+        self.assertEqual(list(catalog), ["skills", "presets"])
+        app.catalog["skills"].append({"name": "beta"})
+        app.catalog["presets"][0]["skills"].append("beta")
+        self.assertEqual(catalog["skills"], [{"name": "alpha"}])
+        self.assertEqual(catalog["presets"][0]["skills"], ["alpha"])
+
+    def test_library_model_accepts_a_bare_catalog(self):
+        model = LibraryModel(Path("/srv/skill-library"), {})
+        self.assertTrue(model.empty)
+        self.assertEqual(model.groups(), [])
+        self.assertIn("No saved skills or settings yet.", model.message())
 
 
 if __name__ == "__main__":

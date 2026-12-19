@@ -6,6 +6,7 @@ touches lives in run(), so tests drive it with a fake canvas and injected keys.
 
 from __future__ import annotations
 
+import copy
 import curses
 import time
 from pathlib import Path
@@ -16,6 +17,7 @@ from .canvas import CursesCanvas
 from .layout import Rect, layout
 from .screens.base import Screen
 from .screens.library import LibraryView
+from .screens.save_skill import SaveMenu
 from .theme import SELECTED, Theme
 
 SECTIONS = ("Library", "Save", "Presets", "Setup", "System")
@@ -42,7 +44,10 @@ class App:
     def __init__(self, library: Path, catalog: dict | None = None, theme: Theme | None = None,
                  clock=time.monotonic) -> None:
         self.library = Path(library)
-        self.catalog = catalog if catalog is not None else {}
+        # Copy the catalog: the TUI mutates it in place when it saves through
+        # the CLI plans (nested preset lists included), and the caller's dict
+        # must not change.
+        self.catalog = copy.deepcopy(catalog) if catalog is not None else {}
         for key in ("skills", "assets", "presets"):
             self.catalog.setdefault(key, [])
         self.theme = theme or Theme()
@@ -58,12 +63,17 @@ class App:
         self.confirm_unsaved = None
         self.update_badge = ""
         self.library_view = LibraryView(self)
+        self.save_view = SaveMenu(self)
 
     # ---- state ---------------------------------------------------------
 
     def active_screen(self) -> Screen | None:
         """The screen of the current section, when that section has one."""
-        return self.library_view if self.section == 0 else None
+        if self.section == 0:
+            return self.library_view
+        if self.section == 1:
+            return self.save_view
+        return None
 
     def reload_catalog(self) -> None:
         """Reload the catalog after a screen changed it on disk."""
@@ -112,7 +122,11 @@ class App:
 
     def handle_key(self, key) -> None:
         if self.modals:
-            self.modals[-1].handle(key)
+            modal = self.modals[-1]
+            modal.handle(key)
+            if getattr(modal, "closed", False):
+                self.pop_modal()
+                self.dirty = False
             return
         if key == "\x03":
             self.request_quit()
@@ -208,7 +222,8 @@ class App:
 
     def footer_hints(self) -> str:
         if self.modals:
-            return " esc cancel  enter confirm "
+            modal = self.modals[-1]
+            return modal.hints() or " esc cancel  enter confirm "
         if self.focus == RAIL:
             return " 1-5 section  j/k move  tab pane  q quit "
         screen = self.active_screen()

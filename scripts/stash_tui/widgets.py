@@ -17,6 +17,7 @@ from .theme import SELECTED
 ENTER_KEYS = ("\n", "\r", curses.KEY_ENTER)
 LEFT_KEYS = ("h", "a", curses.KEY_LEFT)
 RIGHT_KEYS = ("l", "d", curses.KEY_RIGHT)
+BACKSPACE_KEYS = ("\x7f", "\b", curses.KEY_BACKSPACE)
 
 
 def clip(text: str, width: int) -> str:
@@ -317,3 +318,280 @@ class ConfirmDialog(Screen):
             if row >= box.bottom - 1:
                 break
             canvas.addstr(row, box.x + 2, clip(text, inner), style)
+
+
+def centered(rect: Rect, width: int, height: int) -> Rect:
+    """A width x height box centered inside rect, never larger than it."""
+    width = min(rect.width, max(0, width))
+    height = min(rect.height, max(0, height))
+    return Rect(
+        rect.y + max(0, (rect.height - height) // 2),
+        rect.x + max(0, (rect.width - width) // 2),
+        height,
+        width,
+    )
+
+
+class TextField:
+    """One line of editable text with a label; the cursor stays at the end."""
+
+    def __init__(self, label: str, value: str = "", editable: bool = True) -> None:
+        self.label = label
+        self.value = value
+        self.editable = editable
+
+    def handle(self, key) -> bool:
+        """Apply one key; return whether the value changed."""
+        if not self.editable:
+            return False
+        if key in BACKSPACE_KEYS or key == curses.KEY_DC:
+            if not self.value:
+                return False
+            self.value = self.value[:-1]
+            return True
+        if isinstance(key, str) and key.isprintable():
+            self.value += key
+            return True
+        return False
+
+    def lines(self, focused: bool = False) -> list[tuple[str, str | None]]:
+        marker = "_" if focused and self.editable else ""
+        return [(f" {self.label}: {self.value}{marker}", None)]
+
+
+class Checkbox:
+    """A toggleable option drawn as [x] label; space (or x) flips it."""
+
+    def __init__(self, label: str, checked: bool = False) -> None:
+        self.label = label
+        self.checked = checked
+
+    def handle(self, key) -> bool:
+        if key in (" ", "x", "X"):
+            self.checked = not self.checked
+            return True
+        return False
+
+    def lines(self, focused: bool = False) -> list[tuple[str, str | None]]:
+        cursor = ">" if focused else " "
+        return [(f" {cursor} [{'x' if self.checked else ' '}] {self.label}", None)]
+
+
+class ListEditor:
+    """A selectable list of strings: j/k move, d, delete or backspace removes."""
+
+    def __init__(self, items=None, limit: int = 6) -> None:
+        self.items = list(items or ())
+        self.index = 0
+        self.limit = limit
+
+    def handle(self, key) -> bool:
+        """Apply one key; return whether the list changed."""
+        if key in ("j", curses.KEY_DOWN):
+            if self.items:
+                self.index = min(len(self.items) - 1, self.index + 1)
+        elif key in ("k", curses.KEY_UP):
+            self.index = max(0, self.index - 1)
+        elif key in ("d", curses.KEY_DC, *BACKSPACE_KEYS) and self.items:
+            del self.items[self.index]
+            self.index = max(0, min(self.index, len(self.items) - 1))
+            return True
+        return False
+
+    def window(self) -> tuple[int, int]:
+        """The slice shown around the selection (the list may be long)."""
+        if len(self.items) <= self.limit:
+            return 0, len(self.items)
+        start = max(0, min(self.index - self.limit // 2, len(self.items) - self.limit))
+        return start, start + self.limit
+
+    def lines(self, focused: bool = False) -> list[tuple[str, str | None]]:
+        if not self.items:
+            return [(" (the list is empty)", "info")]
+        start, end = self.window()
+        lines: list[tuple[str, str | None]] = []
+        if start:
+            lines.append((f" … {start} above", "info"))
+        for index in range(start, end):
+            chosen = focused and index == self.index
+            mark = ">" if chosen else " "
+            lines.append((f" {mark} {self.items[index]}", SELECTED if chosen else None))
+        if end < len(self.items):
+            lines.append((f" … {len(self.items) - end} below", "info"))
+        return lines
+
+
+class PreviewPane:
+    """The dynamic block under a form: refusals, counts and per-file statuses."""
+
+    def __init__(self) -> None:
+        self.lines: list[tuple[str, str | None]] = []
+
+    def set(self, lines) -> None:
+        self.lines = list(lines)
+
+    def wrapped(self, width: int) -> list[tuple[str, str | None]]:
+        wrapped: list[tuple[str, str | None]] = []
+        for text, style in self.lines:
+            wrapped.extend((part, style) for part in wrap_lines([text], width) or [""])
+        return wrapped
+
+    def render(self, canvas, rect) -> int:
+        """Draw what fits; return how many rows were used."""
+        used = 0
+        for text, style in self.wrapped(rect.width):
+            if used >= rect.height:
+                break
+            canvas.addstr(rect.y + used, rect.x, clip(text, rect.width), style)
+            used += 1
+        return used
+
+
+class ModalForm(Screen):
+    """A centered modal form: focusable widgets, a preview and a discard prompt.
+
+    Subclasses provide widgets(), body_lines() and preview_lines(), and may
+    override submit(), is_dirty() and discard(). Tab cycles the focus, enter
+    submits, esc and ctrl-c close after asking when the form is dirty, and q
+    closes from anything that is not a text field.
+    """
+
+    title = ""
+    width = 76
+    help = "tab next field  enter submit  esc cancel"
+
+    def __init__(self, app) -> None:
+        self.app = app
+        self.focus = 0
+        self.dialog: ConfirmDialog | None = None
+        self.preview = PreviewPane()
+        self.message = ""
+        self.closed = False
+
+    # ---- hooks ---------------------------------------------------------
+
+    def widgets(self) -> list:
+        """The focusable widgets, in tab order."""
+        return []
+
+    def body_lines(self) -> list[tuple[str, str | None]]:
+        """Everything drawn above the preview: the fields themselves."""
+        return []
+
+    def preview_lines(self) -> list[tuple[str, str | None]]:
+        """The dynamic preview (refusals, counts, statuses, the action state)."""
+        return []
+
+    def submit(self) -> None:
+        """Act on enter; a form with nothing to do refuses in its preview."""
+
+    def is_dirty(self) -> bool:
+        """Whether closing now would throw away typed input."""
+        return False
+
+    def discard(self) -> None:
+        self.close()
+
+    # ---- state ---------------------------------------------------------
+
+    def focused(self):
+        widgets = self.widgets()
+        return widgets[self.focus] if widgets else None
+
+    def sync(self) -> None:
+        """Recompute the preview, clamp the focus and update the frame."""
+        count = len(self.widgets())
+        self.focus = max(0, min(self.focus, count - 1)) if count else 0
+        lines = list(self.preview_lines())
+        if self.message:
+            lines.append((self.message, "error"))
+        self.preview.set(lines)
+        self.app.dirty = self.is_dirty()
+
+    def changed(self) -> None:
+        self.message = ""
+        self.sync()
+
+    def close(self) -> None:
+        self.closed = True
+        self.app.dirty = False
+
+    def request_close(self) -> None:
+        if not self.is_dirty():
+            self.close()
+            return
+        self.dialog = ConfirmDialog(
+            "Discard this form?",
+            "Nothing has been written yet.",
+            options=("Discard", "Cancel"),
+        )
+
+    # ---- keys ----------------------------------------------------------
+
+    def handle(self, key) -> None:
+        if self.dialog is not None:
+            self.dialog.handle(key)
+            choice = self.dialog.choice
+            if choice is not None:
+                self.dialog = None
+                if choice == "Discard":
+                    self.discard()
+            return
+        if key in ("\x1b", "\x03"):
+            self.request_close()
+            return
+        if key == "\t":
+            count = len(self.widgets())
+            if count:
+                self.focus = (self.focus + 1) % count
+            return
+        focused = self.focused()
+        if key in ENTER_KEYS:
+            self.submit()
+            if not self.closed:
+                self.sync()
+            return
+        if key == "q" and not isinstance(focused, TextField):
+            self.request_close()
+            return
+        if focused is not None and focused.handle(key):
+            self.changed()
+
+    def hints(self) -> str:
+        return f" {self.help} "
+
+    # ---- rendering -----------------------------------------------------
+
+    def wrapped(self, lines, width: int) -> list[tuple[str, str | None]]:
+        wrapped: list[tuple[str, str | None]] = []
+        for text, style in lines:
+            wrapped.extend((part, style) for part in wrap_lines([text], width) or [""])
+        return wrapped
+
+    def draw(self, canvas, lines, y: int, x: int, width: int, limit: int) -> int:
+        for text, style in lines:
+            if y >= limit:
+                break
+            canvas.addstr(y, x, clip(text, width), style)
+            y += 1
+        return y
+
+    def render(self, canvas, rect) -> None:
+        if rect.empty:
+            return
+        width = min(rect.width, self.width)
+        inner = max(1, width - 4)
+        body = self.wrapped(
+            [(self.title, "accent"), ("", None), *self.body_lines()], inner
+        )
+        help_lines = self.wrapped([(self.help, "info")], inner)
+        preview_rows = len(self.preview.wrapped(inner))
+        height = min(rect.height, len(body) + preview_rows + len(help_lines) + 2)
+        box = centered(rect, width, height)
+        canvas.box(box)
+        help_y = max(box.y + 1, box.bottom - 1 - len(help_lines))
+        y = self.draw(canvas, body, box.y + 1, box.x + 2, inner, help_y)
+        self.preview.render(canvas, Rect(y, box.x + 2, max(0, help_y - y), inner))
+        self.draw(canvas, help_lines, help_y, box.x + 2, inner, box.bottom - 1)
+        if self.dialog is not None:
+            self.dialog.render(canvas, rect)

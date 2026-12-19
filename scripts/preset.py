@@ -324,6 +324,10 @@ def plan_install(
             + "\n".join(f"  {line}" for line in missing),
         )
 
+    if not str(to).strip():
+        # Path("") is the cwd: never install into whatever directory happens
+        # to be current because the destination was left blank.
+        raise Refusal("Refused", "install target must not be empty")
     target = Path(os.path.abspath(Path(to).expanduser()))
     if target.exists() and not target.is_dir():
         raise Refusal("Refused", f"install target is not a directory: {target}")

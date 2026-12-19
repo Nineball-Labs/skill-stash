@@ -20,7 +20,9 @@ from ..widgets import Banner, ConfirmDialog, Pager, Row, Table, clip, wrap_lines
 
 GROUP_LABELS = {"skill": "Skills", "setting": "Settings"}
 KINDS = ("skill", "setting")
-SORTS = ("name", "kind", "location")
+# Groups always follow KINDS (the CLI's order), so a "kind" sort would be a
+# no-op; the sort orders the rows inside each group.
+SORTS = ("name", "location")
 
 
 def cli_library():
@@ -57,12 +59,10 @@ class LibraryModel:
 
     @property
     def empty(self) -> bool:
-        return not self.catalog["skills"] and not self.catalog["assets"]
+        return not self.catalog.get("skills") and not self.catalog.get("assets")
 
     def sort_key(self, kind: str, item: dict) -> tuple:
         name = item["name"]
-        if self.sort == "kind":
-            return (kind, name)
         if self.sort == "location":
             return (item.get("install_to") or "", name)
         return (name,)
@@ -124,7 +124,9 @@ class DetailView:
         self.pager = Pager(text.splitlines())
 
     def handle(self, key) -> str | None:
-        if key in ("\x1b", "q"):
+        # q is the app-wide quit key (it never reaches this screen), so only
+        # esc returns to the table.
+        if key == "\x1b":
             return "back"
         if key in ("j", curses.KEY_DOWN):
             self.pager.scroll(1)
@@ -395,8 +397,13 @@ class LibraryView(Screen):
         return row.ref if row is not None and isinstance(row.ref, tuple) else None
 
     def captures_text(self) -> bool:
-        # An open dialog or form owns keys (tab included); q is text there.
-        return self.mode == "filter" or self.dialog is not None or self.install is not None
+        # An open dialog or form owns keys (digits included); q is text there.
+        return (
+            self.mode == "filter"
+            or self.dialog is not None
+            or self.install is not None
+            or self.membership is not None
+        )
 
     def hints(self) -> str:
         if self.dialog is not None:
@@ -450,7 +457,7 @@ class LibraryView(Screen):
             self.rebuild()
         elif key in ("\n", "\r", "\t"):
             self.mode = "table"
-        elif key in ("\x7f", "\b"):
+        elif key in ("\x7f", "\b", curses.KEY_BACKSPACE, curses.KEY_DC):
             self.model.query = self.model.query[:-1]
             self.rebuild()
         elif isinstance(key, str) and key.isprintable():

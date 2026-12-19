@@ -206,6 +206,12 @@ def plan_save(
 ) -> SavePlan:
     """Check the destination and catalog and gather the files; Refusal on trouble."""
     name = common.sanitize_name(source.name) if name is None else name
+    if not name or not common.SAFE_NAME.fullmatch(name):
+        # The CLI validates its derived name first, but the TUI calls this
+        # directly: never let a name escape skills/.
+        raise Refusal(
+            "Refused", f"unsafe skill name {name!r} (must match [a-z0-9][a-z0-9._-]*)"
+        )
     skills_dir = library / "skills"
     destination = skills_dir / name
     if os.path.lexists(destination):  # also catches a dangling symlink
