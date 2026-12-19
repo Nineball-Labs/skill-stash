@@ -6,9 +6,12 @@ component to :mod:`stash_prompt.widgets`; it records nothing itself.
 
 from __future__ import annotations
 
+import os
+import sys
 import time
 
 from . import terminal, widgets
+from .keys import Keys
 from .theme import Theme
 from .widgets import Spinner, Writer
 
@@ -33,6 +36,35 @@ class Prompter:
             height = lines if height is None else height
         self.width = width
         self.height = height
+
+    @classmethod
+    def from_terminal(
+        cls,
+        stream_in=None,
+        stream_out=None,
+        env=None,
+        no_color: bool = False,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> "Prompter":
+        """The Prompter for one terminal session; the menu and CLI recovery share it."""
+        stream_in = sys.stdin if stream_in is None else stream_in
+        stream_out = sys.stdout if stream_out is None else stream_out
+        env = os.environ if env is None else env
+        if width is None or height is None:
+            columns, lines = terminal.size()
+            width = columns if width is None else width
+            height = lines if height is None else height
+        return cls(
+            Keys(stream_in.fileno(), terminal.encoding(stream_in)),
+            Writer(stream_out),
+            Theme(
+                encoding=terminal.encoding(stream_in),
+                color=terminal.color_enabled(no_color, stream_out, env),
+            ),
+            width=width,
+            height=height,
+        )
 
     def intro(self, title: str = "stash-skill") -> None:
         widgets.intro(self.writer, title, self.theme, self.width)

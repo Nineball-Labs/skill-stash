@@ -518,8 +518,8 @@ def cmd_install(args: argparse.Namespace) -> int:
     return outcome.code
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
+def build_parser() -> argparse.ArgumentParser:
+    parser = common.Parser(
         prog="stash-skill preset",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -556,7 +556,76 @@ def main() -> int:
                           help="replace whatever already exists at every destination")
     common.add_library_argument(install)
 
-    args = parser.parse_args()
+    return parser
+
+
+def _probe_parser(command: str | None = None) -> argparse.ArgumentParser:
+    """A permissive view of argv for one subcommand: only its own options.
+
+    Anything another subcommand owns is an extra here, so a foreign option
+    makes the CLI error stand instead of opening a flow that would ignore it.
+    """
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("command", nargs="?")
+    common.add_library_argument(probe)
+    if command == "add":
+        probe.add_argument("name", nargs="?")
+        probe.add_argument("skills", nargs="*")
+        probe.add_argument("--settings", action="append", default=[])
+    elif command == "remove":
+        probe.add_argument("name", nargs="?")
+        probe.add_argument("--skill", action="append", default=[])
+        probe.add_argument("--setting", action="append", default=[])
+    elif command == "show":
+        probe.add_argument("name", nargs="?")
+    elif command == "install":
+        probe.add_argument("name", nargs="?")
+        probe.add_argument("--to")
+        probe.add_argument("--force", action="store_true")
+    return probe
+
+
+def _prompt(prompt, argv):
+    """Route a missing preset argument to its flow; None keeps the CLI error."""
+    from stash_prompt import usage
+
+    # First pass: which subcommand was named (its options are not known yet).
+    first = usage.probe(_probe_parser(), argv, allow_extras=True)
+    if first is None:
+        return None
+    from stash_flows import presets as preset_flows
+
+    def choose(ctx, probed):
+        command = probed.command
+        if command is None:
+            return preset_flows.submenu_flow(prompt, ctx)
+        if command == "add":
+            if probed.settings:
+                return None  # the create flow cannot honor them
+            return preset_flows.add_flow(prompt, ctx)
+        if command == "remove":
+            if probed.skill or probed.setting:
+                return None
+            return preset_flows.remove_flow(prompt, ctx)
+        if command == "show":
+            return preset_flows.show_flow(prompt, ctx)
+        if command == "install" and not probed.force:
+            return preset_flows.install_flow(prompt, ctx, probed.name, probed.to)
+        return None  # list, or an option the flow cannot honor
+
+    # Second pass: the named subcommand's own option set, strictly.
+    return usage.route(prompt, argv, _probe_parser(first.command), choose)
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except common.UsageError as error:
+        from stash_prompt import usage
+
+        return usage.run(error, argv, _prompt)
     os.umask(0o077)
 
     handlers = {

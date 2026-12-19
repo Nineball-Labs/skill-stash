@@ -19,14 +19,9 @@ import stash_common as common  # noqa: E402
 from stash_flows.menu import Context, run_menu  # noqa: E402
 from stash_prompt import (  # noqa: E402
     Interrupt,
-    Keys,
     Prompter,
     Terminal,
-    Theme,
-    Writer,
     available,
-    color_enabled,
-    encoding,
     size,
 )
 
@@ -62,13 +57,7 @@ def run(argv=None, stream_in=None, stream_out=None, env=None) -> int:
 
     no_color = args.no_color or bool(env.get("NO_COLOR"))
     columns, lines = size()
-    prompt = Prompter(
-        Keys(stream_in.fileno(), encoding(stream_in)),
-        Writer(stream_out),
-        Theme(encoding=encoding(stream_in), color=color_enabled(no_color, stream_out, env)),
-        width=columns,
-        height=lines,
-    )
+    prompt = Prompter.from_terminal(stream_in, stream_out, env, no_color, columns, lines)
     ctx = Context(library=library, no_color=no_color, width=columns, height=lines)
 
     try:

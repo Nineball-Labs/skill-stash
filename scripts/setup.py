@@ -667,8 +667,8 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
+def build_parser() -> argparse.ArgumentParser:
+    parser = common.Parser(
         prog="stash-skill setup",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -689,7 +689,47 @@ def main() -> int:
     parser.add_argument("--no-claude", action="store_true",
                         help="do not add the routing import to CLAUDE.md")
     common.add_library_argument(parser)
-    args = parser.parse_args()
+    return parser
+
+
+def _probe_parser() -> argparse.ArgumentParser:
+    """A permissive view of argv: every value optional, at its default."""
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("project", nargs="?")
+    probe.add_argument("--models", action="store_true")
+    probe.add_argument("--detect", action="store_true")
+    probe.add_argument("--set", action="append", default=[])
+    probe.add_argument("--model", action="append", default=[])
+    probe.add_argument("--yes", action="store_true")
+    probe.add_argument("--force", action="store_true")
+    probe.add_argument("--no-claude", action="store_true")
+    common.add_library_argument(probe)
+    return probe
+
+
+def _prompt(prompt, argv):
+    """Run the setup flow for a missing project directory; None keeps the error."""
+    from stash_prompt import usage
+    from stash_flows import setup as setup_flow
+
+    def choose(ctx, probed):
+        if (probed.models or probed.detect or probed.set or probed.model
+                or probed.yes or probed.force or probed.no_claude):
+            return None  # the flow asks its own questions: keep the CLI error
+        return setup_flow.flow(prompt, ctx)
+
+    return usage.route(prompt, argv, _probe_parser(), choose)
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except common.UsageError as error:
+        from stash_prompt import usage
+
+        return usage.run(error, argv, _prompt)
     try:
         return run(args)
     except SetupError as error:

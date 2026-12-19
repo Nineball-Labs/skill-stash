@@ -60,6 +60,10 @@ def update_flow(prompt: Prompter, ctx: Context) -> int:
     if not (state["behind"] and state["upstream"] and not state["ahead"]):
         return code
     dirty = UPDATE.output(root, "status", "--porcelain", "--untracked-files=no")
+    if dirty is None:
+        # The CLI's own wording: a fast-forward would only fail later.
+        prompt.summary([f"{UPDATE.NOTICE_PREFIX} could not read the working tree state."])
+        return 1
     if dirty:
         # The CLI's own wording from apply_lines; a fast-forward would refuse.
         prompt.summary(

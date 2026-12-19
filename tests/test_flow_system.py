@@ -137,6 +137,27 @@ class UpdateFlowTests(SandboxCase):
             ],
         )
 
+    def test_an_unreadable_worktree_state_is_explained_instead_of_offered(self):
+        check = [Line("ok", "skill-stash: 1 commit(s) behind origin/main on branch main; run 'stash-skill update'.")]
+        state = {"branch": "main", "upstream": "origin/main", "target": "origin/main",
+                 "behind": 1, "ahead": 0}
+        prompt = FlowPrompter()
+        with mock.patch.object(system.UPDATE, "checkout_root", return_value=self.plain), \
+                mock.patch.object(system.UPDATE, "check_lines", return_value=(0, check)), \
+                mock.patch.object(system.UPDATE, "assess", return_value=state), \
+                mock.patch.object(system.UPDATE, "output", return_value=None), \
+                mock.patch.object(system.UPDATE, "apply_lines") as applied:
+            self.assertEqual(self.run_flow(prompt), 1)
+        applied.assert_not_called()
+        self.assertEqual([q for q in prompt.questions if q[0] == "confirm"], [])
+        self.assertEqual(
+            prompt.summaries,
+            [
+                check[0].message,
+                "skill-stash: could not read the working tree state.",
+            ],
+        )
+
     def test_an_available_update_is_confirmed_default_no(self):
         check = [Line("ok", "skill-stash: 1 commit(s) behind origin/main on branch main; run 'stash-skill update'.")]
         applied_lines = [Line("ok", "skill-stash: updated branch main to origin/main: abc123")]
@@ -145,6 +166,7 @@ class UpdateFlowTests(SandboxCase):
         with mock.patch.object(system.UPDATE, "checkout_root", return_value=self.plain), \
                 mock.patch.object(system.UPDATE, "check_lines", return_value=(0, check)), \
                 mock.patch.object(system.UPDATE, "assess", return_value=state), \
+                mock.patch.object(system.UPDATE, "output", return_value=""), \
                 mock.patch.object(system.UPDATE, "apply_lines", return_value=(0, applied_lines)) as applied:
             prompt = FlowPrompter(confirms=[False])
             self.assertEqual(self.run_flow(prompt), 0)

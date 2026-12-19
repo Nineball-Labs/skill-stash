@@ -274,8 +274,8 @@ def execute_save(library: Path, plan: SavePlan) -> Outcome:
     return Outcome(0, lines)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
+def build_parser() -> argparse.ArgumentParser:
+    parser = common.Parser(
         prog="stash-skill",
         description=__doc__,
         epilog="See also: stash-skill import-settings --help",
@@ -298,34 +298,69 @@ def main() -> int:
         "--install-to",
         help="record this install location in the catalog (default: where it was found)",
     )
-    args = parser.parse_args()
-    os.umask(0o077)  # everything we create is private to the user
+    return parser
 
-    try:
-        library = common.resolve_library_dir(args.library_dir)
-        source = locate_skill(
-            args.skill, [Path(d).expanduser().resolve() for d in args.search_dir]
-        )
-    except ValueError as error:
-        parser.error(str(error))
-    if not (source / "SKILL.md").is_file():
-        parser.error("skill must be a directory containing SKILL.md")
-    name = common.sanitize_name(source.name)
-    if not name:
-        parser.error("could not derive a safe skill name from the directory")
 
+def _probe_parser() -> argparse.ArgumentParser:
+    """A permissive view of argv: every value optional, at its default."""
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("skill", nargs="?")
+    probe.add_argument("--search-dir", action="append", default=[])
+    common.add_library_argument(probe)
+    probe.add_argument("--source")
+    probe.add_argument("--install-to")
+    return probe
+
+
+def _prompt(prompt, argv):
+    """Offer the save checklist for a missing skill; None keeps the CLI error."""
+    from stash_prompt import usage
+    from stash_flows import save as save_flow
+
+    def choose(ctx, probed):
+        if probed.search_dir or probed.source is not None or probed.install_to is not None:
+            return None  # the save flow cannot honor these: keep the CLI error
+        return save_flow.flow(prompt, ctx, checklist=True)
+
+    return usage.route(prompt, argv, _probe_parser(), choose)
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    parser = build_parser()
     try:
-        plan = plan_save(library, source, args.source, args.install_to, name)
-    except Refusal as refusal:
-        print(refusal, file=sys.stderr)
-        return 1
-    except (OSError, common.CatalogError, ValueError) as error:
-        print(f"Refused skill: {error}", file=sys.stderr)
-        return 1
-    outcome = execute_save(library, plan)
-    for line in outcome.lines:
-        print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
-    return outcome.code
+        args = parser.parse_args(argv)
+        os.umask(0o077)  # everything we create is private to the user
+
+        try:
+            library = common.resolve_library_dir(args.library_dir)
+            source = locate_skill(
+                args.skill, [Path(d).expanduser().resolve() for d in args.search_dir]
+            )
+        except ValueError as error:
+            parser.error(str(error))
+        if not (source / "SKILL.md").is_file():
+            parser.error("skill must be a directory containing SKILL.md")
+        name = common.sanitize_name(source.name)
+        if not name:
+            parser.error("could not derive a safe skill name from the directory")
+
+        try:
+            plan = plan_save(library, source, args.source, args.install_to, name)
+        except Refusal as refusal:
+            print(refusal, file=sys.stderr)
+            return 1
+        except (OSError, common.CatalogError, ValueError) as error:
+            print(f"Refused skill: {error}", file=sys.stderr)
+            return 1
+        outcome = execute_save(library, plan)
+        for line in outcome.lines:
+            print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
+        return outcome.code
+    except common.UsageError as error:
+        from stash_prompt import usage
+
+        return usage.run(error, argv, _prompt)
 
 
 if __name__ == "__main__":

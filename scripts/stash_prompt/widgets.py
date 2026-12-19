@@ -204,10 +204,14 @@ def _value_window(value: str, cursor: int, limit: int) -> tuple[int, int]:
 
     Half the window goes to the text before the caret, the rest is filled to
     the right; a slice that starts late enough to scroll gets a leading
-    ellipsis outside this range (the caller adds it).
+    ellipsis outside this range (the caller adds it). With the caret at the end
+    there is nothing to show on the right, so the whole window goes left.
     """
     caret_extra = 1 if cursor >= len(value) else 0
-    half = max(0, (limit - caret_extra) // 2)
+    if caret_extra:
+        half = max(0, limit - caret_extra - 1)  # one cell for the leading ellipsis
+    else:
+        half = max(0, (limit - caret_extra) // 2)
     start = cursor
     used = 0
     while start > 0 and used + char_width(value[start - 1]) <= half:
@@ -239,8 +243,15 @@ def _move(key, index: int, count: int) -> int | None:
     return None
 
 
-def _active(theme: Theme, message: str) -> str:
-    return f"{theme.glyph('active')}  {_clean(message)}"
+def _active_rows(theme: Theme, message: str, limit: int | None) -> list[str]:
+    """The active prompt header, wrapped after the gutter like settled rows."""
+    prefix = f"{theme.glyph('active')}  "
+    clean = _clean(message)
+    if not limit:
+        return [f"{prefix}{clean}"]
+    pieces = _wrap_display(clean, max(1, limit - display_width(prefix)))
+    gutter = f"{theme.glyph('bar')}  "
+    return [f"{prefix}{pieces[0]}"] + [f"{gutter}{piece}" for piece in pieces[1:]]
 
 
 def _choice(theme: Theme, glyph: str, option: Option) -> str:
@@ -384,8 +395,9 @@ def select(
     block = _Block(writer, theme, width)
 
     def render() -> None:
-        lines = [_active(theme, message)]
-        start, end = _window(index, len(options), _rows(height, 4))
+        header = _active_rows(theme, message, width)
+        start, end = _window(index, len(options), _rows(height, len(header) + 3))
+        lines = list(header)
         if start > 0:
             lines.append(f"{theme.glyph('bar')}  {theme.style('dim', theme.glyph('arrow-up'))}")
         for position in range(start, end):
@@ -443,8 +455,9 @@ def multiselect(
     block = _Block(writer, theme, width)
 
     def render() -> None:
-        lines = [_active(theme, message)]
-        start, end = _window(index, len(options), _rows(height, 4))
+        header = _active_rows(theme, message, width)
+        start, end = _window(index, len(options), _rows(height, len(header) + 3))
+        lines = list(header)
         if start > 0:
             lines.append(f"{theme.glyph('bar')}  {theme.style('dim', theme.glyph('arrow-up'))}")
         for position in range(start, end):
@@ -538,7 +551,7 @@ def text(
     def render() -> None:
         block.draw(
             [
-                _active(theme, message),
+                *_active_rows(theme, message, width),
                 f"{theme.glyph('bar')}  {body()}",
                 theme.glyph("outro"),
             ]
@@ -597,7 +610,7 @@ def confirm(
         no = theme.glyph("selected" if not choice else "unselected")
         block.draw(
             [
-                _active(theme, message),
+                *_active_rows(theme, message, width),
                 f"{theme.glyph('bar')}  {yes} Yes  {no} No",
                 theme.glyph("outro"),
             ]
@@ -704,7 +717,10 @@ class Spinner:
             self._thread = None
         final = self.message if message is None else message
         tick = self.theme.style("green", self.theme.glyph("tick"))
-        self.writer.replace_line(self._line(tick, final) + "\n")
+        rows = _closed_gutter(self.theme, [self._line(tick, final)])
+        self.writer.replace_line(rows[0] + "\n")
+        for row in rows[1:]:
+            self.writer.line(row)
 
 
 def summary(

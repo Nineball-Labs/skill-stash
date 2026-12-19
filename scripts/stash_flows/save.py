@@ -175,14 +175,19 @@ def _many(prompt: Prompter, ctx: Context) -> int:
     return 0 if saved == count and not failed else 1
 
 
-def flow(prompt: Prompter, ctx: Context) -> int:
-    """The Save a skill entry: ask for a path/name, else offer the checklist."""
-    value = prompt.text(
-        "Skill to save (path or installed name)",
-        placeholder="leave empty to pick from installed skills",
-    )
-    if value.strip():
-        return _single(prompt, ctx, value.strip())
+def flow(prompt: Prompter, ctx: Context, checklist: bool = False) -> int:
+    """The Save a skill entry: ask for a path/name, or offer the checklist.
+
+    ``checklist`` skips the question and opens the installed-skills checklist
+    directly; the missing-argument prompt uses that, the menu does not.
+    """
+    if not checklist:
+        value = prompt.text(
+            "Skill to save (path or installed name)",
+            placeholder="leave empty to pick from installed skills",
+        )
+        if value.strip():
+            return _single(prompt, ctx, value.strip())
     return _many(prompt, ctx)
 
 

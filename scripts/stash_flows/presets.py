@@ -307,8 +307,8 @@ def _install_review(prompt: Prompter, plan) -> str:
     return "\n".join(rows)
 
 
-def _install(prompt: Prompter, ctx: Context, entry: dict) -> int:
-    """Type a destination, preflight it, review, confirm and install."""
+def _install(prompt: Prompter, ctx: Context, entry: dict, target: str | None = None) -> int:
+    """Type a destination (unless one was given), preflight, review, confirm, install."""
     name = entry["name"]
     catalog = _load(prompt, ctx)
     if catalog is None:
@@ -324,7 +324,8 @@ def _install(prompt: Prompter, ctx: Context, entry: dict) -> int:
         prompt.note("preset has no members to install", title="Cannot install")
         return 1
 
-    target = prompt.text("Install skills into", placeholder=DEFAULT_TARGET)
+    if target is None:
+        target = prompt.text("Install skills into", placeholder=DEFAULT_TARGET)
     while True:
         try:
             plan = PRESET.plan_install(ctx.library, catalog, members, target, preset=name)
@@ -397,6 +398,87 @@ def _detail(prompt: Prompter, ctx: Context, entry: dict) -> None:
         return
 
 
+def _pick(
+    prompt: Prompter, ctx: Context, title: str, name: str | None = None
+) -> dict | None:
+    """The named preset, or one picked from the list; None after a refusal."""
+    catalog = _load(prompt, ctx)
+    if catalog is None:
+        return None
+    if name is not None:
+        entry = PRESET.find_preset(catalog, name)
+        if entry is None:
+            prompt.note(f"Refused: no preset named {name!r}", title=title)
+        return entry
+    presets = sorted(catalog["presets"], key=lambda item: item["name"])
+    if not presets:
+        prompt.note("No presets yet", title="Presets")
+        return None
+    index = prompt.select(
+        "Which preset?", [Option(item["name"], _preset_hint(item)) for item in presets]
+    )
+    return presets[index]
+
+
+# The preset submenu shown when `stash-skill preset` is run without a command.
+SUB_ACTIONS = (
+    ("Add members", "add"),
+    ("Remove members", "remove"),
+    ("Show a preset", "show"),
+    ("Install a preset", "install"),
+    ("Back", None),
+)
+
+
+def add_flow(prompt: Prompter, ctx: Context) -> int:
+    """`preset add` with no name: create a preset from the library."""
+    _create(prompt, ctx)
+    return 0
+
+
+def remove_flow(prompt: Prompter, ctx: Context) -> int:
+    """`preset remove` with no name: pick a preset and drop members through the editor."""
+    entry = _pick(prompt, ctx, "Cannot remove preset")
+    if entry is None:
+        return 1
+    _edit(prompt, ctx, entry)
+    return 0
+
+
+def show_flow(prompt: Prompter, ctx: Context) -> int:
+    """`preset show` with no name: pick a preset and print it with its install records."""
+    entry = _pick(prompt, ctx, "Cannot show preset")
+    if entry is None:
+        return 1
+    prompt.note("\n".join(_preset_lines(entry)), title="Preset")
+    return 0
+
+
+def install_flow(
+    prompt: Prompter, ctx: Context, name: str | None = None, target: str | None = None
+) -> int:
+    """`preset install`: pick a preset (unless named) and install it."""
+    entry = _pick(prompt, ctx, "Cannot install", name)
+    if entry is None:
+        return 1
+    return _install(prompt, ctx, entry, target)
+
+
+def submenu_flow(prompt: Prompter, ctx: Context) -> int:
+    """The `stash-skill preset` submenu: run one command, then return."""
+    index = prompt.select("Preset command", [Option(label) for label, _ in SUB_ACTIONS])
+    command = SUB_ACTIONS[index][1]
+    if command == "add":
+        return add_flow(prompt, ctx)
+    if command == "remove":
+        return remove_flow(prompt, ctx)
+    if command == "show":
+        return show_flow(prompt, ctx)
+    if command == "install":
+        return install_flow(prompt, ctx)
+    return 0
+
+
 def flow(prompt: Prompter, ctx: Context) -> int:
     """The Create/edit/install entry: pick a preset (or create one), then act."""
     while True:
@@ -421,4 +503,14 @@ def flow(prompt: Prompter, ctx: Context) -> int:
             continue  # Esc inside a step: back to the preset list
 
 
-__all__ = ["ACTIONS", "CREATE", "flow"]
+__all__ = [
+    "ACTIONS",
+    "CREATE",
+    "SUB_ACTIONS",
+    "add_flow",
+    "flow",
+    "install_flow",
+    "remove_flow",
+    "show_flow",
+    "submenu_flow",
+]

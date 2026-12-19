@@ -230,6 +230,29 @@ class SelectTests(WidgetCase):
         self.assertIn("● beta", self.output())
         self.assertIn("○ alpha", self.output())
 
+    def test_a_wrapped_header_counts_toward_the_height_budget(self):
+        message = "A header that wraps over three rows"
+        options = [f"option-{index}" for index in range(8)]
+        with self.assertRaises(Stop):
+            select(FakeKeys(), self.writer, message, options, self.theme, height=6, width=20)
+        # Three header rows + one option + the down indicator + the closer.
+        self.assertEqual(len(self.drawn()), 6)
+
+    def test_a_long_message_wraps_after_the_gutter_instead_of_clipping(self):
+        purpose = (
+            "Branches, stages, commits, pushes and opens pull requests for "
+            "reviewed work, asking before each step."
+        )
+        message = f"Model for Git worker ({purpose})"
+        with self.assertRaises(Stop):
+            select(FakeKeys(), self.writer, message, ["one"], self.theme, width=40)
+        rows = self.drawn()
+        self.assertTrue(rows[0].startswith("◆  Model for Git worker"), rows)
+        self.assert_lines_fit(40)
+        # The tail of the purpose is on a continuation row, not clipped away.
+        self.assertIn("before each step", "\n".join(rows))
+        self.assertNotIn("…", "\n".join(rows))
+
 
 class MultiselectTests(WidgetCase):
     def multiselect(self, *keys, **kwargs):
@@ -312,6 +335,14 @@ class MultiselectTests(WidgetCase):
         # message + one option + both scroll indicators + closer = 5 rows
         self.assertEqual(len(self.drawn()), 5)
         self.assertNotIn("space toggle", " ".join(self.drawn()))
+
+    def test_a_wrapped_header_counts_toward_the_height_budget(self):
+        message = "A header that wraps over three rows"
+        options = [f"option-{index}" for index in range(8)]
+        with self.assertRaises(Stop):
+            multiselect(FakeKeys(), self.writer, message, options, self.theme, height=6, width=20)
+        # Three header rows + one option + the down indicator + the closer.
+        self.assertLessEqual(len(self.drawn()), 6)
 
 
 class TextTests(WidgetCase):
@@ -485,6 +516,14 @@ class TextWindowTests(WidgetCase):
         self.assertFalse(row.startswith("│  …"), row)
         self.assertEqual(row, "│  " + self.VALUE[:77])
 
+    def test_end_gives_the_whole_window_to_the_text_before_the_caret(self):
+        self.run_text(*typed(self.VALUE), Key("end"))
+        row = self.body_rows()[-1]
+        # 77 cells after the gutter: the ellipsis, 75 characters, the caret.
+        # The old half-window showed only ~38 characters here.
+        self.assertEqual(row, "│  …" + self.VALUE[15:] + " ")
+        self.assertEqual(display_width(row), 80)
+
 
 class FakeClock:
     def __init__(self, *times):
@@ -505,14 +544,15 @@ class SpinnerTests(WidgetCase):
         output = self.output()
         self.assertIn("⠋ Installing", output)
         self.assertIn("⠹ Installing", output)
-        self.assertEqual(self.visible(), ["│  ✓ Installing"])
+        self.assertEqual(self.visible(), ["│  ✓ Installing", "│"])
 
     def test_stop_with_a_message(self):
         clock = FakeClock(0.0, 0.0)
         spinner = Spinner(self.writer, "Installing", self.theme, clock=clock)
         spinner.start()
         spinner.stop("Installed 3 skills")
-        self.assertEqual(self.visible(), ["│  ✓ Installed 3 skills"])
+        # The final row closes the gutter with exactly one bare bar row.
+        self.assertEqual(self.visible(), ["│  ✓ Installed 3 skills", "│"])
 
     def test_start_is_idempotent(self):
         with mock.patch("stash_prompt.widgets.threading.Thread") as thread:
@@ -891,7 +931,7 @@ class PrompterTests(WidgetCase):
         )
         spinner.start()
         spinner.stop()
-        self.assertEqual(self.visible(), ["│  ✓ Working"])
+        self.assertEqual(self.visible(), ["│  ✓ Working", "│"])
 
 
 if __name__ == "__main__":

@@ -165,8 +165,8 @@ def execute_imports(library: Path, catalog: dict, items: list[ImportItem]) -> Ou
     return Outcome(0, lines)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
+def build_parser() -> argparse.ArgumentParser:
+    parser = common.Parser(
         prog="stash-skill import-settings",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -182,33 +182,67 @@ def main() -> int:
         action="store_true",
         help="replace a saved file that came from a different source",
     )
-    args = parser.parse_args()
-    os.umask(0o077)  # everything we create is private to the user
+    return parser
 
-    if args.name is not None:
-        if len(args.sources) != 1:
-            parser.error("--name can only be used with a single FILE")
-        if not common.SAFE_NAME.fullmatch(args.name):
-            parser.error("--name must match [a-z0-9][a-z0-9._-]*")
 
+def _probe_parser() -> argparse.ArgumentParser:
+    """A permissive view of argv: every value optional, at its default."""
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("sources", nargs="*")
+    probe.add_argument("--name")
+    common.add_library_argument(probe)
+    probe.add_argument("--force", action="store_true")
+    return probe
+
+
+def _prompt(prompt, argv):
+    """Offer the import checklist for missing files; None keeps the CLI error."""
+    from stash_prompt import usage
+    from stash_flows import settings as settings_flow
+
+    def choose(ctx, probed):
+        if probed.name is not None or probed.force:
+            return None  # the import flow asks its own way: keep the CLI error
+        return settings_flow.flow(prompt, ctx)
+
+    return usage.route(prompt, argv, _probe_parser(), choose)
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    parser = build_parser()
     try:
-        library = common.resolve_library_dir(args.library_dir)
-        catalog = common.load_catalog(library)
-    except (ValueError, common.CatalogError) as error:
-        print(f"Refused: {error}", file=sys.stderr)
-        return 1
+        args = parser.parse_args(argv)
+        os.umask(0o077)  # everything we create is private to the user
 
-    # Inspect everything before any destination is changed.
-    items = plan_imports(library, catalog, args.sources, args.name, args.force)
-    for item in items:
-        if item.status == "refused":
-            print(item.message, file=sys.stderr)
+        if args.name is not None:
+            if len(args.sources) != 1:
+                parser.error("--name can only be used with a single FILE")
+            if not common.SAFE_NAME.fullmatch(args.name):
+                parser.error("--name must match [a-z0-9][a-z0-9._-]*")
+
+        try:
+            library = common.resolve_library_dir(args.library_dir)
+            catalog = common.load_catalog(library)
+        except (ValueError, common.CatalogError) as error:
+            print(f"Refused: {error}", file=sys.stderr)
             return 1
 
-    outcome = execute_imports(library, catalog, items)
-    for line in outcome.lines:
-        print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
-    return outcome.code
+        # Inspect everything before any destination is changed.
+        items = plan_imports(library, catalog, args.sources, args.name, args.force)
+        for item in items:
+            if item.status == "refused":
+                print(item.message, file=sys.stderr)
+                return 1
+
+        outcome = execute_imports(library, catalog, items)
+        for line in outcome.lines:
+            print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
+        return outcome.code
+    except common.UsageError as error:
+        from stash_prompt import usage
+
+        return usage.run(error, argv, _prompt)
 
 
 if __name__ == "__main__":

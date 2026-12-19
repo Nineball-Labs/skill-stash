@@ -258,8 +258,8 @@ def cmd_remove(args: argparse.Namespace, library: Path, catalog: dict) -> int:
 # ---- main -----------------------------------------------------------------
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
+def build_parser() -> argparse.ArgumentParser:
+    parser = common.Parser(
         prog="stash-skill",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -287,7 +287,47 @@ def main() -> int:
     remove.add_argument("--dry-run", action="store_true", help="show what would be removed and stop")
     common.add_library_argument(remove)
 
-    args = parser.parse_args()
+    return parser
+
+
+def _probe_parser() -> argparse.ArgumentParser:
+    """A permissive view of argv: every value optional, at its default."""
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("command", nargs="?")
+    probe.add_argument("name", nargs="?")
+    probe.add_argument("--kind")
+    probe.add_argument("--json", action="store_true")
+    probe.add_argument("--force", action="store_true")
+    probe.add_argument("--yes", action="store_true")
+    probe.add_argument("--dry-run", action="store_true")
+    common.add_library_argument(probe)
+    return probe
+
+
+def _prompt(prompt, argv):
+    """Browse for a missing name; None keeps the CLI's own error."""
+    from stash_prompt import usage
+    from stash_flows import library as library_flow
+
+    def choose(ctx, probed):
+        if probed.command not in ("show", "remove"):
+            return None
+        if probed.kind or probed.json or probed.force or probed.yes or probed.dry_run:
+            return None  # the browse flow cannot honor these: keep the CLI error
+        return library_flow.flow(prompt, ctx)
+
+    return usage.route(prompt, argv, _probe_parser(), choose)
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except common.UsageError as error:
+        from stash_prompt import usage
+
+        return usage.run(error, argv, _prompt)
     os.umask(0o077)
     handlers = {"list": cmd_list, "show": cmd_show, "remove": cmd_remove}
     try:
