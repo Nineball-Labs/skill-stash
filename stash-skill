@@ -8,6 +8,7 @@
 #   stash-skill update [--check]            update the tool's checkout
 #   stash-skill list|show|remove ...        manage what is already saved
 #   stash-skill doctor                     check the library and installation
+#   stash-skill tui                        open the Workbench interface
 set -eu
 
 # Resolve symlinks so this launcher also works when installed on PATH.
@@ -56,6 +57,10 @@ case "${1:-}" in
   doctor)
     shift
     exec python3 -B "$ROOT/scripts/doctor.py" "$@"
+    ;;
+  tui)
+    shift
+    exec python3 -B "$ROOT/scripts/tui.py" "$@"
     ;;
 esac
 

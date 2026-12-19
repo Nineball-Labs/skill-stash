@@ -125,7 +125,7 @@ refreshes it. Replacing a saved file that came from a *different* source needs
 never modified or installed. Pass the real file path, not a symlink to it.
 
 The launcher reserves `import-settings`, `preset`, `setup`, `update`, `list`,
-`show`, `remove` and `doctor` as subcommands.
+`show`, `remove`, `doctor` and `tui` as subcommands.
 If you have a skill folder literally named one of those, call
 `scripts/save-skill.py` directly or pass its path, e.g. `./preset`.
 
@@ -335,6 +335,15 @@ Both commands refuse content that looks like it contains a credential. This is
 
 Always review what was saved, especially before putting the library in a
 shared location or a Git repository. Treat the library as private data.
+
+## Workbench TUI
+
+On an interactive terminal, `stash-skill tui` opens the Workbench: a
+full-screen, keyboard-only interface for the library, saving skills and
+settings, presets, setup, doctor and update. It works at 80x24 and without
+color, takes the same `--library-dir DIR`, and turns color off with
+`NO_COLOR` or `--no-color`. Piped input or output is refused with a pointer
+back to the command line; the CLI and its `--json` output are unchanged.
 
 ## Tests
 
