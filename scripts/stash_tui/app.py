@@ -19,6 +19,7 @@ from .screens.base import Screen
 from .screens.library import LibraryView
 from .screens.presets import PresetsView
 from .screens.save_skill import SaveMenu
+from .screens.setup import SetupView
 from .theme import SELECTED, Theme
 
 SECTIONS = ("Library", "Save", "Presets", "Setup", "System")
@@ -66,6 +67,7 @@ class App:
         self.library_view = LibraryView(self)
         self.save_view = SaveMenu(self)
         self.presets_view = PresetsView(self)
+        self.setup_view = SetupView(self)
 
     # ---- state ---------------------------------------------------------
 
@@ -77,6 +79,8 @@ class App:
             return self.save_view
         if self.section == 2:
             return self.presets_view
+        if self.section == 3:
+            return self.setup_view
         return None
 
     def reload_catalog(self) -> None:

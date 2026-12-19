@@ -421,6 +421,120 @@ class ListEditor:
         return lines
 
 
+class ModelPicker:
+    """A searchable model list with free text and the "use anyway" check.
+
+    The list is what `opencode models` printed, or None when it is not
+    available. Typing filters it live (a leading ? is ignored, like the CLI);
+    j/k move the highlighted match; enter accepts the highlighted model, a
+    number into the matches, a listed model by name, or free text that matches
+    the pattern. Free text the list does not contain waits in pending until the
+    caller confirms it with use_anyway() or drops it with decline().
+    """
+
+    def __init__(self, available, pattern, current: str = "") -> None:
+        self.available = list(available) if available is not None else None
+        self.pattern = pattern
+        self.current = current
+        self.entry = TextField("search or model", "")
+        self.index = 0
+        self.message = ""
+        self.pending: str | None = None
+        self.chosen: str | None = None
+        self.cancelled = False
+
+    def filtered(self) -> list[str]:
+        if self.available is None:
+            return []
+        words = self.entry.value.lower().lstrip("?").split()
+        return [model for model in self.available if all(word in model.lower() for word in words)][:40]
+
+    def move(self, delta: int) -> None:
+        matches = self.filtered()
+        if not matches:
+            self.index = 0
+            return
+        self.index = max(0, min(len(matches) - 1, self.index + delta))
+
+    def choose(self, model: str) -> None:
+        self.chosen = model
+        self.current = model
+        self.message = ""
+        self.pending = None
+
+    def resolve(self) -> None:
+        """Accept the typed model or the highlighted match."""
+        text = self.entry.value.strip()
+        matches = self.filtered()
+        if not text:
+            if matches:
+                self.choose(matches[self.index])
+            else:
+                self.message = "type to search or enter provider/model"
+            return
+        if text in matches or (self.available is not None and text in self.available):
+            self.choose(text)
+            return
+        if self.pattern.fullmatch(text):
+            if self.available is not None and text.split("#", 1)[0] not in self.available:
+                self.pending = text
+            else:
+                self.choose(text)
+            return
+        if matches:
+            self.choose(matches[self.index])  # the typed text was a filter
+            return
+        self.message = "Expected provider/model[#variant] without spaces."
+
+    def use_anyway(self) -> None:
+        if self.pending is not None:
+            self.choose(self.pending)
+
+    def decline(self) -> None:
+        self.pending = None
+        self.message = ""
+
+    def handle(self, key) -> bool:
+        """Apply one key; return whether the picker changed."""
+        if key == "\x1b":
+            self.cancelled = True
+            return True
+        if self.pending is not None:
+            return False  # the caller's confirmation dialog owns the keys
+        if key in ("j", curses.KEY_DOWN):
+            self.move(1)
+            return True
+        if key in ("k", curses.KEY_UP):
+            self.move(-1)
+            return True
+        if key in ENTER_KEYS:
+            self.resolve()
+            return True
+        if self.entry.handle(key):
+            self.index = 0
+            self.message = ""
+            return True
+        return False
+
+    def lines(self) -> list[tuple[str, str | None]]:
+        lines: list[tuple[str, str | None]] = []
+        if self.available is None:
+            lines.append((" (`opencode models` is not available; type model names yourself.)", "info"))
+        else:
+            lines.append((f" {len(self.available)} models from `opencode models`; type to search them.", "info"))
+        lines.append((f" current: {self.current or 'not set'}", None))
+        lines += self.entry.lines(True)
+        matches = self.filtered()
+        for position, model in enumerate(matches[:8], 1):
+            style = SELECTED if position - 1 == self.index else None
+            lines.append((f" {position:>3}. {model}", style))
+        if self.available is not None and not matches:
+            lines.append((" no match; enter still checks the typed name", "info"))
+        if self.message:
+            lines.append((f" {self.message}", "error"))
+        return lines
+
+
 @dataclass
 class Choice:
     """One MultiSelect line: a label, an optional ref, and a checkbox."""
