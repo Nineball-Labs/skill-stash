@@ -1,4 +1,4 @@
-"""Golden CLI outputs: the command line must not change while the TUI is built.
+"""Golden CLI outputs: the command line must not change while interactive mode is built.
 
 Every expected string below is the literal output of the unmodified scripts.
 If an extraction changes one byte of help text, JSON or refusal wording, the

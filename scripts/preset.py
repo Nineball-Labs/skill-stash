@@ -559,6 +559,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _command_parser() -> argparse.ArgumentParser:
+    """The real top-level parser, permissively: it knows only the command.
+
+    ``--library-dir`` belongs to each subcommand, not to ``preset`` itself, so
+    it must stay unknown here: otherwise its value would be taken for the
+    command and a valueless use would open a flow the CLI would have refused.
+    """
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("command", nargs="?")
+    return probe
+
+
 def _probe_parser(command: str | None = None) -> argparse.ArgumentParser:
     """A permissive view of argv for one subcommand: only its own options.
 
@@ -589,8 +601,9 @@ def _prompt(prompt, argv):
     """Route a missing preset argument to its flow; None keeps the CLI error."""
     from stash_prompt import usage
 
-    # First pass: which subcommand was named (its options are not known yet).
-    first = usage.probe(_probe_parser(), argv, allow_extras=True)
+    # First pass: which subcommand was named, seen the way the real top-level
+    # parser sees it (its options are not known yet).
+    first = usage.probe(_command_parser(), argv, allow_extras=True)
     if first is None:
         return None
     from stash_flows import presets as preset_flows
@@ -613,8 +626,16 @@ def _prompt(prompt, argv):
             return preset_flows.install_flow(prompt, ctx, probed.name, probed.to)
         return None  # list, or an option the flow cannot honor
 
-    # Second pass: the named subcommand's own option set, strictly.
-    return usage.route(prompt, argv, _probe_parser(first.command), choose)
+    # Second pass: the named subcommand's own option set, strictly. A command
+    # that differs from the first pass means an option swallowed it (e.g.
+    # `--library-dir show`): the original CLI error stands.
+    return usage.route(
+        prompt,
+        argv,
+        _probe_parser(first.command),
+        choose,
+        accept=lambda probed: probed.command == first.command,
+    )
 
 
 def main(argv=None) -> int:

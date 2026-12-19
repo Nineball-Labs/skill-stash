@@ -65,14 +65,15 @@ def probe(parser: argparse.ArgumentParser, argv, allow_extras: bool = False):
     return args
 
 
-def route(prompt, argv, parser, choose):
+def route(prompt, argv, parser, choose, accept=None):
     """Probe argv, resolve the library, then call ``choose(ctx, probed)``.
 
+    ``accept`` may veto the probe before anything is resolved or shown.
     Returns None when the probe cannot be honored (the caller reprints the
     original error), 1 after a library refusal, or choose's exit code.
     """
     probed = probe(parser, argv)
-    if probed is None:
+    if probed is None or (accept is not None and not accept(probed)):
         return None
     ctx = context(getattr(probed, "library_dir", None), prompt)
     if ctx is None:

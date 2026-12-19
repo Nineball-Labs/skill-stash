@@ -204,6 +204,19 @@ class MissingArgsTests(SandboxCase):
         self.assertIn("the following arguments are required: name", err)
         self.assertEqual(prompt.questions, [])
 
+    def test_a_top_level_library_option_keeps_the_cli_error(self):
+        # --library-dir belongs to the subcommands: before one, its value is
+        # not the command, so no flow may open (it used to open the submenu
+        # with the command name as the library).
+        for command in ("show", "add"):
+            argv = ["--library-dir", command]
+            with self.subTest(argv=argv):
+                prompt = FlowPrompter()  # any widget call would raise IndexError
+                code, _, err = self.call(PRESET, argv, prompt)
+                self.assertEqual(code, 2)
+                self.assertEqual(err, self.preset(*argv).err)
+                self.assertEqual(prompt.questions, [])
+
     def test_a_foreign_option_never_opens_a_flow(self):
         for argv in (
             ["show", "--force"],
