@@ -61,6 +61,44 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(decode(b"\x1b[5~"), [Key("page-up")])
         self.assertEqual(decode(b"\x1b[6~"), [Key("page-down")])
 
+    def test_unknown_csi_sequence_is_one_key(self):
+        # Shift-tab and a modified arrow carry a tail that must never be typed.
+        for data in (b"\x1b[Z", b"\x1b[1;5C", b"\x1b[99~"):
+            with self.subTest(data=data):
+                self.assertEqual(decode(data), [Key("unknown")])
+
+    def test_unknown_csi_sequence_waits_for_its_final_byte(self):
+        decoder = Decoder()
+        self.assertEqual(decoder.feed(b"\x1b["), [])
+        self.assertEqual(decoder.feed(b"1;5"), [])
+        self.assertEqual(decoder.feed(b"C"), [Key("unknown")])
+
+    def test_unknown_csi_sequence_after_text(self):
+        self.assertEqual(
+            decode(b"a\x1b[Zb"),
+            [Key("text", "a"), Key("unknown"), Key("text", "b")],
+        )
+
+    def test_unknown_ss3_sequence_is_one_key(self):
+        # F1 and other SS3 keys have no widget meaning but must not leak.
+        for data in (b"\x1bOP", b"\x1bOX"):
+            with self.subTest(data=data):
+                self.assertEqual(decode(data), [Key("unknown")])
+
+    def test_known_ss3_sequences_still_map(self):
+        self.assertEqual(decode(b"\x1bOA"), [Key("up")])
+
+    def test_unknown_ss3_sequence_waits_for_its_final_byte(self):
+        decoder = Decoder()
+        self.assertEqual(decoder.feed(b"\x1bO"), [])
+        self.assertEqual(decoder.feed(b"X"), [Key("unknown")])
+
+    def test_unknown_ss3_sequence_after_text(self):
+        self.assertEqual(
+            decode(b"a\x1bOXb"),
+            [Key("text", "a"), Key("unknown"), Key("text", "b")],
+        )
+
     def test_plain_text(self):
         self.assertEqual(decode(b"ab"), [Key("text", "a"), Key("text", "b")])
 
@@ -89,6 +127,13 @@ class DecoderTests(unittest.TestCase):
             self.feed_all(b"a\x1b", b"[B"), [Key("text", "a"), Key("down")]
         )
 
+    def test_multibyte_text_right_after_an_escape_keeps_its_bytes(self):
+        data = "é".encode("utf-8")
+        self.assertEqual(
+            self.feed_all(b"\x1b", data[:1], data[1:]),
+            [Key("escape"), Key("text", "é")],
+        )
+
     def test_lone_escape_is_held_until_flush(self):
         decoder = Decoder()
         self.assertEqual(decoder.feed(b"\x1b"), [])
@@ -103,39 +148,62 @@ class DecoderTests(unittest.TestCase):
         )
 
 
-class ReadKeyTests(unittest.TestCase):
+class KeysTests(unittest.TestCase):
     def setUp(self):
-        keymod._pending.clear()
         self.read_fd, self.write_fd = os.pipe()
-        self.addCleanup(os.close, self.read_fd)
-        self.addCleanup(os.close, self.write_fd)
+        self.addCleanup(self._close_fd, "read_fd")
+        self.addCleanup(self._close_fd, "write_fd")
+
+    def _close_fd(self, name):
+        fd = getattr(self, name)
+        if fd is not None:
+            os.close(fd)
+            setattr(self, name, None)
 
     def write(self, data):
         os.write(self.write_fd, data)
+
+    def keys(self):
+        return keymod.Keys(self.read_fd)
 
     def test_reads_an_arrow_sequence(self):
         self.write(b"\x1b[A")
         with mock.patch.object(
             keymod.select, "select", return_value=([self.read_fd], [], [])
         ):
-            self.assertEqual(keymod.read_key(self.read_fd), Key("up"))
+            self.assertEqual(self.keys().read(), Key("up"))
 
     def test_escape_without_more_input(self):
         self.write(b"\x1b")
         with mock.patch.object(keymod.select, "select", return_value=([], [], [])):
-            self.assertEqual(keymod.read_key(self.read_fd), Key("escape"))
+            self.assertEqual(self.keys().read(), Key("escape"))
 
     def test_bytes_after_a_lone_escape_wait_for_the_next_call(self):
+        keys = self.keys()
         self.write(b"\x1bq")
         with mock.patch.object(
             keymod.select, "select", return_value=([self.read_fd], [], [])
         ):
-            self.assertEqual(keymod.read_key(self.read_fd), Key("escape"))
-        self.assertEqual(keymod.read_key(self.read_fd), Key("text", "q"))
+            self.assertEqual(keys.read(), Key("escape"))
+        self.assertEqual(keys.read(), Key("text", "q"))
 
     def test_reads_multibyte_text(self):
         self.write("é".encode("utf-8"))
-        self.assertEqual(keymod.read_key(self.read_fd), Key("text", "é"))
+        self.assertEqual(self.keys().read(), Key("text", "é"))
+
+    def test_multibyte_text_after_an_escape_is_not_lost(self):
+        keys = self.keys()
+        self.write(b"\x1b" + "é".encode("utf-8"))
+        with mock.patch.object(
+            keymod.select, "select", return_value=([self.read_fd], [], [])
+        ):
+            self.assertEqual(keys.read(), Key("escape"))
+        self.assertEqual(keys.read(), Key("text", "é"))
+
+    def test_eof(self):
+        os.close(self.write_fd)
+        self.write_fd = None
+        self.assertEqual(self.keys().read(), Key("eof"))
 
 
 if __name__ == "__main__":

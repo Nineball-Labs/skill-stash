@@ -1,0 +1,558 @@
+"""Prompt widgets: headless key feeds, captured output and final scrollback."""
+
+import io
+import re
+import unittest
+from unittest import mock
+
+from helpers import add_scripts_path
+
+add_scripts_path()
+
+from stash_prompt.keys import Key  # noqa: E402
+from stash_prompt.prompter import Prompter  # noqa: E402
+from stash_prompt.terminal import color_enabled  # noqa: E402
+from stash_prompt.theme import Theme, clip, display_width  # noqa: E402
+from stash_prompt.widgets import (  # noqa: E402
+    Cancel,
+    Interrupt,
+    Option,
+    Spinner,
+    Writer,
+    confirm,
+    intro,
+    multiselect,
+    note,
+    outro,
+    select,
+    summary,
+    text,
+)
+
+ANSI = re.compile(r"\x1b\[([0-9;]*)([A-Za-z])")
+
+
+def scrollback(output: str) -> list[str]:
+    """Replay clear-line and move-up control into the final screen lines."""
+    lines: list[list[str]] = [[]]
+    row = column = 0
+    index = 0
+    while index < len(output):
+        match = ANSI.match(output, index)
+        if match:
+            params, command = match.groups()
+            if command == "A":
+                row = max(0, row - int(params or 1))
+            elif command == "K":
+                lines[row] = []
+            index = match.end()
+            continue
+        char = output[index]
+        if char == "\r":
+            column = 0
+        elif char == "\n":
+            row += 1
+            column = 0
+            while len(lines) <= row:
+                lines.append([])
+        else:
+            line = lines[row]
+            while len(line) < column:
+                line.append(" ")
+            if column < len(line):
+                line[column] = char
+            else:
+                line.append(char)
+            column += 1
+        index += 1
+    return ["".join(line) for line in lines]
+
+
+class Stop(Exception):
+    """Ends a widget early so its last active frame can be inspected."""
+
+
+class FakeKeys:
+    def __init__(self, *keys):
+        self.keys = list(keys)
+
+    def read(self):
+        if not self.keys:
+            raise Stop()
+        return self.keys.pop(0)
+
+
+def typed(value: str) -> list[Key]:
+    return [Key("text", char) for char in value]
+
+
+class WidgetCase(unittest.TestCase):
+    def setUp(self):
+        self.stream = io.StringIO()
+        self.writer = Writer(self.stream)
+        self.theme = Theme()
+
+    def output(self) -> str:
+        return self.stream.getvalue()
+
+    def screen(self) -> list[str]:
+        return scrollback(self.output())
+
+    def visible(self) -> list[str]:
+        return [line for line in self.screen() if line.strip()]
+
+    def drawn(self) -> list[str]:
+        """Lines of the final active frame, before any collapse."""
+        return [line for line in self.screen() if line.startswith(("◆", "│", "└"))]
+
+    def assert_lines_fit(self, width: int) -> None:
+        for line in self.screen():
+            self.assertLessEqual(display_width(line), width, line)
+
+
+class SelectTests(WidgetCase):
+    def select(self, *keys, **kwargs):
+        options = kwargs.pop("options", ["alpha", "beta", "gamma"])
+        return select(FakeKeys(*keys), self.writer, "Pick one", options, self.theme, **kwargs)
+
+    def test_arrows_move_and_enter_returns_the_index(self):
+        self.assertEqual(self.select(Key("down"), Key("down"), Key("enter")), 2)
+
+    def test_j_and_k_move(self):
+        self.assertEqual(self.select(Key("text", "j"), Key("text", "k"), Key("enter")), 0)
+
+    def test_up_wraps_from_the_first_to_the_last(self):
+        self.assertEqual(self.select(Key("up"), Key("enter")), 2)
+
+    def test_down_wraps_from_the_last_to_the_first(self):
+        self.assertEqual(self.select(Key("down"), Key("enter"), default=2), 0)
+
+    def test_default_is_clamped_to_the_options(self):
+        self.assertEqual(self.select(Key("enter"), default=99), 2)
+        self.assertEqual(self.select(Key("enter"), default=-5), 0)
+
+    def test_home_and_end(self):
+        self.assertEqual(self.select(Key("end"), Key("enter")), 2)
+        self.assertEqual(self.select(Key("home"), Key("enter"), default=2), 0)
+
+    def test_escape_raises_cancel(self):
+        with self.assertRaises(Cancel):
+            self.select(Key("escape"))
+        self.assertIn("cancelled", self.output())
+
+    def test_ctrl_c_raises_interrupt(self):
+        with self.assertRaises(Interrupt):
+            self.select(Key("ctrl-c"))
+
+    def test_submitted_form_shows_the_question_and_the_answer(self):
+        self.select(Key("down"), Key("enter"))
+        self.assertEqual(self.visible(), ["◇  Pick one", "│  beta", "│"])
+
+    def test_option_hints_are_shown_and_repeated_in_the_answer(self):
+        options = [
+            Option("~/.claude/skills", "(recorded last time)"),
+            Option("~/.agents/skills"),
+        ]
+        self.select(Key("enter"), options=options)
+        self.assertIn("(recorded last time)", self.output())
+        self.assertEqual(
+            self.visible(),
+            ["◇  Pick one", "│  ~/.claude/skills (recorded last time)", "│"],
+        )
+
+    def test_long_lists_scroll_within_the_injected_height(self):
+        options = [f"option-{index}" for index in range(8)]
+        with self.assertRaises(Stop):
+            self.select(*[Key("down")] * 4, options=options, height=3)
+        shown = [line for line in self.drawn() if "option-" in line]
+        self.assertEqual(len(shown), 3)
+        self.assertNotIn("option-0", " ".join(shown))
+        self.assertIn("option-4", " ".join(shown))
+        self.assertIn("↑", " ".join(self.drawn()))
+        self.assertIn("↓", " ".join(self.drawn()))
+
+    def test_lines_are_clipped_to_the_injected_width(self):
+        options = ["a very long option label that cannot possibly fit"]
+        self.select(Key("enter"), options=options, width=24)
+        self.assert_lines_fit(24)
+        self.assertIn("…", self.output())
+
+    def test_scroll_indicators_are_clipped_to_the_injected_width(self):
+        options = [f"option-{index}" for index in range(6)]
+        with self.assertRaises(Stop):
+            self.select(Key("down"), Key("down"), options=options, height=2, width=4)
+        self.assert_lines_fit(4)
+        self.assertIn("↑", self.output())
+        self.assertIn("↓", self.output())
+
+    def test_labels_with_line_breaks_or_tabs_stay_one_row(self):
+        self.select(Key("enter"), options=["first\nsecond\tthird"])
+        self.assertEqual(self.visible(), ["◇  Pick one", "│  first second third", "│"])
+
+    def test_the_current_choice_is_a_filled_circle(self):
+        with self.assertRaises(Stop):
+            self.select(Key("down"))
+        self.assertIn("● beta", self.output())
+        self.assertIn("○ alpha", self.output())
+
+
+class MultiselectTests(WidgetCase):
+    def multiselect(self, *keys, **kwargs):
+        options = kwargs.pop("options", ["alpha", "beta", "gamma"])
+        return multiselect(FakeKeys(*keys), self.writer, "Pick many", options, self.theme, **kwargs)
+
+    def test_space_toggles_and_enter_returns_selected_indices(self):
+        result = self.multiselect(
+            Key("space", " "),
+            Key("down"),
+            Key("space", " "),
+            Key("down"),
+            Key("space", " "),
+            Key("enter"),
+        )
+        self.assertEqual(result, [0, 1, 2])
+
+    def test_toggle_off(self):
+        self.assertEqual(
+            self.multiselect(Key("space", " "), Key("space", " "), Key("enter")), []
+        )
+
+    def test_navigation_wraps(self):
+        self.assertEqual(
+            self.multiselect(Key("up"), Key("space", " "), Key("enter")), [2]
+        )
+
+    def test_required_keeps_the_prompt_open(self):
+        with self.assertRaises(Stop):
+            self.multiselect(Key("enter"), required=True)
+        self.assertIn("select at least one", self.output())
+
+    def test_required_accepts_a_selection(self):
+        self.assertEqual(
+            self.multiselect(Key("enter"), Key("space", " "), Key("enter"), required=True), [0]
+        )
+
+    def test_hint_line_is_rendered(self):
+        with self.assertRaises(Stop):
+            self.multiselect()
+        self.assertIn("space toggle · enter confirm", self.output())
+
+    def test_submitted_form_lists_the_labels(self):
+        self.multiselect(Key("space", " "), Key("enter"))
+        self.assertEqual(self.visible(), ["◇  Pick many", "│  alpha", "│"])
+
+    def test_ctrl_c_raises_interrupt(self):
+        with self.assertRaises(Interrupt):
+            self.multiselect(Key("ctrl-c"))
+
+    def test_hint_is_clipped_to_the_injected_width(self):
+        with self.assertRaises(Stop):
+            self.multiselect(width=20)
+        self.assert_lines_fit(20)
+        self.assertIn("space toggle", self.output())
+
+    def test_required_warning_is_clipped_to_the_injected_width(self):
+        with self.assertRaises(Stop):
+            self.multiselect(Key("enter"), required=True, width=20)
+        self.assert_lines_fit(20)
+        self.assertIn("select at least", self.output())
+
+    def test_checked_and_unchecked_squares(self):
+        with self.assertRaises(Stop):
+            self.multiselect(Key("space", " "), Key("down"))
+        self.assertIn("◼ alpha", self.output())
+        self.assertIn("◻ beta", self.output())
+
+
+class TextTests(WidgetCase):
+    def text(self, *keys, **kwargs):
+        return text(FakeKeys(*keys), self.writer, "Name", **kwargs)
+
+    def test_enter_on_empty_returns_the_default(self):
+        self.assertEqual(self.text(Key("enter"), default="demo"), "demo")
+
+    def test_the_default_is_shown_as_a_placeholder(self):
+        self.text(Key("enter"), default="demo", theme=Theme(color=True))
+        self.assertIn("\x1b[2mdemo", self.output())
+
+    def test_typing_editing_and_enter(self):
+        self.assertEqual(self.text(*typed("ab"), Key("left"), Key("backspace"), Key("enter")), "b")
+
+    def test_arrows_move_the_cursor(self):
+        self.assertEqual(
+            self.text(*typed("ac"), Key("left"), *typed("b"), Key("enter")), "abc"
+        )
+
+    def test_home_and_end(self):
+        self.assertEqual(
+            self.text(*typed("ab"), Key("home"), *typed("x"), Key("enter")), "xab"
+        )
+        self.assertEqual(
+            self.text(*typed("ab"), Key("home"), Key("end"), *typed("x"), Key("enter")), "abx"
+        )
+
+    def test_delete_removes_under_the_cursor(self):
+        self.assertEqual(
+            self.text(*typed("ab"), Key("left"), Key("delete"), Key("enter")), "a"
+        )
+
+    def test_enter_on_empty_returns_an_empty_string(self):
+        self.assertEqual(self.text(Key("enter")), "")
+
+    def test_escape_raises_cancel(self):
+        with self.assertRaises(Cancel):
+            self.text(Key("escape"))
+
+    def test_ctrl_c_raises_interrupt(self):
+        with self.assertRaises(Interrupt):
+            self.text(Key("ctrl-c"))
+
+    def test_lines_are_clipped_to_the_injected_width(self):
+        with self.assertRaises(Stop):
+            self.text(default="a long default value", width=12)
+        self.assert_lines_fit(12)
+
+
+class ConfirmTests(WidgetCase):
+    def confirm(self, *keys, **kwargs):
+        return confirm(FakeKeys(*keys), self.writer, "Save?", **kwargs)
+
+    def test_plain_enter_defaults_to_no(self):
+        self.assertFalse(self.confirm(Key("enter")))
+        self.assertEqual(self.visible(), ["◇  Save?", "│  No", "│"])
+
+    def test_default_can_be_yes_for_non_destructive_steps(self):
+        self.assertTrue(self.confirm(Key("enter"), default=True))
+
+    def test_y_and_n_answer_directly(self):
+        self.assertTrue(self.confirm(Key("text", "y")))
+        self.assertFalse(self.confirm(Key("text", "n")))
+
+    def test_right_toggles_then_enter_answers(self):
+        self.assertTrue(self.confirm(Key("right"), Key("enter")))
+
+    def test_escape_raises_cancel(self):
+        with self.assertRaises(Cancel):
+            self.confirm(Key("escape"))
+
+    def test_ctrl_c_raises_interrupt(self):
+        with self.assertRaises(Interrupt):
+            self.confirm(Key("ctrl-c"))
+
+    def test_choice_line_is_clipped_to_the_injected_width(self):
+        with self.assertRaises(Stop):
+            confirm(FakeKeys(), self.writer, "Save?", width=10)
+        self.assert_lines_fit(10)
+
+
+class FakeClock:
+    def __init__(self, *times):
+        self.times = list(times)
+
+    def __call__(self):
+        return self.times.pop(0)
+
+
+class SpinnerTests(WidgetCase):
+    def test_start_tick_and_stop_with_an_injected_clock(self):
+        clock = FakeClock(0.0, 0.0, 0.17)
+        spinner = Spinner(self.writer, "Installing", self.theme, clock=clock)
+        spinner.start()
+        spinner.tick()
+        spinner.stop()
+        self.assertIsNone(spinner._thread)
+        output = self.output()
+        self.assertIn("⠋ Installing", output)
+        self.assertIn("⠹ Installing", output)
+        self.assertEqual(self.visible(), ["│  ✓ Installing"])
+
+    def test_stop_with_a_message(self):
+        clock = FakeClock(0.0, 0.0)
+        spinner = Spinner(self.writer, "Installing", self.theme, clock=clock)
+        spinner.start()
+        spinner.stop("Installed 3 skills")
+        self.assertEqual(self.visible(), ["│  ✓ Installed 3 skills"])
+
+    def test_start_is_idempotent(self):
+        with mock.patch("stash_prompt.widgets.threading.Thread") as thread:
+            spinner = Spinner(
+                self.writer,
+                "Working",
+                self.theme,
+                clock=FakeClock(0.0, 0.0),
+                threaded=True,
+            )
+            spinner.start()
+            spinner.start()
+            self.assertEqual(thread.call_count, 1)
+            spinner.stop()
+            spinner.stop()
+        thread.return_value.join.assert_called_once()
+
+    def test_stop_twice_is_a_no_op(self):
+        spinner = Spinner(self.writer, "Working", self.theme, clock=FakeClock(0.0, 0.0))
+        spinner.start()
+        spinner.stop()
+        spinner.stop()
+        self.assertEqual(self.output().count("✓"), 1)
+
+
+class ChromeTests(WidgetCase):
+    def test_intro_and_outro(self):
+        intro(self.writer, "stash-skill", self.theme)
+        outro(self.writer, "Done", self.theme)
+        self.assertEqual(self.visible(), ["┌  stash-skill", "│", "└  Done"])
+
+    def test_note(self):
+        note(self.writer, "two\nlines", title="Title", theme=self.theme)
+        self.assertEqual(self.visible(), ["│  Title", "│  two", "│  lines"])
+
+    def test_summary_renders_the_given_lines(self):
+        summary(self.writer, ["Saved demo", "Installed 2 files"], self.theme)
+        self.assertEqual(self.visible(), ["Saved demo", "Installed 2 files"])
+
+
+class EncodingAndColorTests(WidgetCase):
+    def run_select(self, theme, width=None):
+        select(FakeKeys(Key("enter")), self.writer, "Pick", ["one"], theme, width=width)
+
+    def test_ascii_encoding_falls_back_to_ascii_glyphs(self):
+        self.run_select(Theme(encoding="ascii"))
+        self.output().encode("ascii")  # raises if any glyph leaked through
+        self.assertNotIn("◆", self.output())
+
+    def test_utf8_uses_the_unicode_glyphs(self):
+        self.run_select(Theme(encoding="utf-8"))
+        for glyph in ("◆", "◇", "│"):
+            self.assertIn(glyph, self.output())
+
+    def test_every_glyph_falls_back_individually(self):
+        from stash_prompt.theme import ASCII_GLYPHS, GLYPHS
+
+        theme = Theme(encoding="ascii")
+        for name in GLYPHS:
+            with self.subTest(name=name):
+                glyph = theme.glyph(name)
+                glyph.encode("ascii")
+                self.assertEqual(glyph, ASCII_GLYPHS[name])
+
+    def test_no_color_has_no_sgr_but_keeps_cursor_control(self):
+        self.run_select(Theme(color=False))
+        output = self.output()
+        self.assertNotRegex(output, r"\x1b\[[0-9;]*m")
+        self.assertIn("\x1b[2K", output)
+        self.assertRegex(output, r"\x1b\[\d+A")
+
+    def test_no_color_env_switches_styles_off(self):
+        tty = io.StringIO()
+        tty.isatty = lambda: True
+        env = {"TERM": "xterm", "NO_COLOR": "1"}
+        self.assertFalse(color_enabled(False, tty, env))
+        self.assertTrue(color_enabled(False, tty, {"TERM": "xterm"}))
+        self.run_select(Theme(color=color_enabled(False, tty, env)))
+        self.assertNotRegex(self.output(), r"\x1b\[[0-9;]*m")
+
+    def test_color_adds_sgr(self):
+        self.run_select(Theme(color=True))
+        self.assertRegex(self.output(), r"\x1b\[[0-9;]*m")
+
+    def test_submitted_line_is_dimmed(self):
+        select(FakeKeys(Key("enter")), self.writer, "Pick", ["one"], Theme(color=True))
+        self.assertIn("\x1b[2m◇  Pick\x1b[0m", self.output())
+        self.assertIn("\x1b[2mone\x1b[0m", self.output())
+
+    def test_ascii_encoding_covers_every_widget(self):
+        theme = Theme(encoding="ascii")
+        stream = io.StringIO()
+        writer = Writer(stream)
+        intro(writer, "stash-skill", theme)
+        select(FakeKeys(Key("enter")), writer, "Pick", ["one"], theme)
+        with self.assertRaises(Stop):
+            multiselect(FakeKeys(), writer, "Many", ["a", "b"], theme)
+        with self.assertRaises(Stop):
+            multiselect(FakeKeys(Key("enter")), writer, "Many", ["a"], theme, required=True)
+        text(FakeKeys(Key("enter")), writer, "Name", default="demo", theme=theme)
+        confirm(FakeKeys(Key("enter")), writer, "Save?", theme=theme)
+        spinner = Spinner(writer, "Working", theme, clock=FakeClock(0.0, 0.0))
+        spinner.start()
+        spinner.stop()
+        summary(writer, ["done"], theme)
+        outro(writer, "Done", theme)
+        stream.getvalue().encode("ascii")
+
+    def test_latin1_encoding_only_replaces_what_it_cannot_encode(self):
+        theme = Theme(encoding="latin-1")
+        for name in ("bar", "active"):
+            with self.subTest(name=name):
+                glyph = theme.glyph(name)
+                glyph.encode("latin-1")
+                self.assertNotEqual(glyph, "?")
+
+
+class WidthTests(unittest.TestCase):
+    def test_east_asian_characters_take_two_cells(self):
+        self.assertEqual(display_width("東"), 2)
+        self.assertEqual(display_width("ab東"), 4)
+
+    def test_sgr_sequences_are_zero_width(self):
+        self.assertEqual(display_width("\x1b[31mred\x1b[0m"), 3)
+
+    def test_clip_counts_display_cells(self):
+        self.assertEqual(clip("東東", 3), "東…")
+        self.assertEqual(clip("abcdef", 4), "abc…")
+
+    def test_clip_keeps_styles_and_closes_them(self):
+        clipped = clip("\x1b[31mabcdef\x1b[0m", 4)
+        self.assertIn("\x1b[31m", clipped)
+        self.assertTrue(clipped.endswith("\x1b[0m"))
+        self.assertEqual(display_width(clipped), 4)
+
+    def test_clip_closes_a_style_even_when_only_the_ellipsis_fits(self):
+        clipped = clip("\x1b[31mab", 1)
+        self.assertTrue(clipped.endswith("\x1b[0m"))
+        self.assertEqual(display_width(clipped), 1)
+
+    def test_clip_leaves_short_text_alone(self):
+        self.assertEqual(clip("abc", 10), "abc")
+        self.assertEqual(clip("abc", None), "abc")
+
+
+class PrompterTests(WidgetCase):
+    def test_facade_delegates_to_the_widgets(self):
+        prompter = Prompter(
+            FakeKeys(Key("down"), Key("enter"), Key("text", "y")),
+            self.writer,
+            self.theme,
+            width=60,
+        )
+        prompter.intro("stash-skill")
+        self.assertEqual(prompter.select("Pick", ["alpha", "beta"]), 1)
+        self.assertTrue(prompter.confirm("Save?"))
+        prompter.outro("Done")
+        self.assertEqual(
+            self.visible(),
+            [
+                "┌  stash-skill",
+                "│",
+                "◇  Pick",
+                "│  beta",
+                "│",
+                "◇  Save?",
+                "│  Yes",
+                "│",
+                "└  Done",
+            ],
+        )
+
+    def test_facade_spinner(self):
+        prompter = Prompter(FakeKeys(), self.writer, self.theme)
+        spinner = prompter.spinner(
+            "Working", clock=FakeClock(0.0, 0.0), threaded=False
+        )
+        spinner.start()
+        spinner.stop()
+        self.assertEqual(self.visible(), ["│  ✓ Working"])
+
+
+if __name__ == "__main__":
+    unittest.main()

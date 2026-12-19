@@ -99,6 +99,58 @@ class TerminalTests(unittest.TestCase):
                     raise ValueError("boom")
             self.setcbreak.assert_called_once_with(7)
 
+    def test_nested_suspend_restores_and_reenters_only_once(self):
+        with self.terminal() as term:
+            self.tcsetattr.reset_mock()
+            self.setcbreak.reset_mock()
+            with term.suspend():
+                with term.suspend():
+                    self.tcsetattr.assert_called_once_with(
+                        7, terminal.termios.TCSADRAIN, self.saved
+                    )
+                    self.setcbreak.assert_not_called()
+                self.setcbreak.assert_not_called()
+            self.setcbreak.assert_called_once_with(7)
+
+    def test_suspend_after_exit_does_not_touch_the_terminal(self):
+        with self.terminal() as term:
+            pass
+        self.tcsetattr.reset_mock()
+        self.setcbreak.reset_mock()
+        with term.suspend():
+            pass
+        self.tcsetattr.assert_not_called()
+        self.setcbreak.assert_not_called()
+
+    def test_enter_restores_everything_when_setcbreak_fails(self):
+        self.setcbreak.side_effect = OSError("boom")
+        term = self.terminal()
+        with self.assertRaises(OSError):
+            with term:
+                pass
+        self.tcsetattr.assert_called_once_with(7, terminal.termios.TCSADRAIN, self.saved)
+        calls = [call.args for call in self.signal.call_args_list]
+        self.assertEqual(
+            calls[-2:],
+            [
+                (terminal.signal.SIGTERM, terminal.signal.SIG_DFL),
+                (terminal.signal.SIGHUP, terminal.signal.SIG_DFL),
+            ],
+        )
+        self.tcsetattr.reset_mock()
+        self.setcbreak.reset_mock()
+        with term.suspend():
+            pass
+        self.tcsetattr.assert_not_called()
+        self.setcbreak.assert_not_called()
+
+    def test_enter_removes_handlers_installed_before_a_failure(self):
+        self.getsignal.side_effect = [terminal.signal.SIG_DFL, OSError("boom")]
+        with self.assertRaises(OSError):
+            with self.terminal():
+                pass
+        self.signal.assert_called_with(terminal.signal.SIGTERM, terminal.signal.SIG_DFL)
+
     def test_signal_handlers_are_restored_on_exit(self):
         with self.terminal():
             pass
@@ -110,6 +162,34 @@ class TerminalTests(unittest.TestCase):
                 (terminal.signal.SIGHUP, terminal.signal.SIG_DFL),
             ],
         )
+
+    def test_signal_restores_the_terminal_before_re_raising(self):
+        with self.terminal() as term:
+            handler = self.signal.call_args_list[0].args[1]
+            self.tcsetattr.reset_mock()
+            self.signal.reset_mock()
+            order = []
+            self.tcsetattr.side_effect = lambda *args: order.append("restore")
+            with mock.patch.object(
+                terminal.os, "kill", side_effect=lambda *args: order.append("kill")
+            ) as kill:
+                handler(terminal.signal.SIGTERM, None)
+            self.assertEqual(order, ["restore", "kill"])
+            self.signal.assert_called_once_with(
+                terminal.signal.SIGTERM, terminal.signal.SIG_DFL
+            )
+            kill.assert_called_once_with(os.getpid(), terminal.signal.SIGTERM)
+
+    def test_signal_with_no_previous_handler_falls_back_to_default(self):
+        self.getsignal.return_value = None
+        with self.terminal() as term:
+            handler = self.signal.call_args_list[0].args[1]
+            self.signal.reset_mock()
+            with mock.patch.object(terminal.os, "kill"):
+                handler(terminal.signal.SIGTERM, None)
+            self.signal.assert_called_once_with(
+                terminal.signal.SIGTERM, terminal.signal.SIG_DFL
+            )
 
 
 class CapabilityTests(unittest.TestCase):
@@ -147,12 +227,12 @@ class FacadeTests(unittest.TestCase):
         for name in (
             "Decoder",
             "Key",
+            "Keys",
             "Terminal",
             "available",
             "color_enabled",
             "decode",
             "encoding",
-            "read_key",
             "size",
         ):
             with self.subTest(name=name):

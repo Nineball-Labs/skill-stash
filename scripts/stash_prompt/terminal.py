@@ -50,38 +50,63 @@ class Terminal:
         self._fd: int | None = None
         self._saved: list | None = None
         self._handlers: dict[int, object] = {}
+        self._entered = False
+        self._suspend_depth = 0
 
     def __enter__(self) -> Terminal:
         if not available(self.stream_in, self.stream_out, self.env):
             raise RuntimeError("interactive prompts need a terminal")
-        self._fd = self.stream_in.fileno()
-        self._saved = termios.tcgetattr(self._fd)
-        self._install_signal_handlers()
-        tty.setcbreak(self._fd)
+        fd = self.stream_in.fileno()
+        saved = termios.tcgetattr(fd)
+        self._fd, self._saved = fd, saved
+        try:
+            self._install_signal_handlers()
+            tty.setcbreak(fd)
+        except BaseException:
+            try:
+                termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+            finally:
+                self._fd, self._saved = None, None
+                self._remove_signal_handlers()
+            raise
+        self._entered = True
         return self
 
     def __exit__(self, *exc_info: object) -> bool:
         try:
-            self._restore()
+            if self._entered:
+                self._restore()
         finally:
+            self._entered = False
+            self._suspend_depth = 0
+            self._fd, self._saved = None, None
             self._remove_signal_handlers()
         return False
 
     def _restore(self) -> None:
-        if self._saved is not None:
+        if self._saved is not None and self._fd is not None:
             termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved)
 
     @contextmanager
     def suspend(self) -> Iterator[None]:
-        """Restore the original mode around delegated input or a subprocess."""
-        if self._saved is None:
+        """Restore the original mode around delegated input or a subprocess.
+
+        Nested use is safe: only the outermost suspension gives cooked mode
+        back, and only its exit re-enters cbreak.
+        """
+        if not self._entered:
             yield
             return
-        termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved)
+        outermost = self._suspend_depth == 0
+        if outermost:
+            termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved)
+        self._suspend_depth += 1
         try:
             yield
         finally:
-            tty.setcbreak(self._fd)
+            self._suspend_depth -= 1
+            if self._suspend_depth == 0:
+                tty.setcbreak(self._fd)
 
     def _install_signal_handlers(self) -> None:
         for signum in (signal.SIGTERM, signal.SIGHUP):
@@ -94,9 +119,9 @@ class Terminal:
         self._handlers.clear()
 
     def _on_signal(self, signum: int, frame: object) -> None:
-        previous = self._handlers.pop(signum, signal.SIG_DFL)
+        previous = self._handlers.pop(signum, None)
         self._restore()
-        signal.signal(signum, previous)
+        signal.signal(signum, signal.SIG_DFL if previous is None else previous)
         os.kill(os.getpid(), signum)
 
 

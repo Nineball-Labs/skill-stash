@@ -3,8 +3,8 @@
 A :class:`Key` has a stable symbolic ``name`` ("up", "enter", "ctrl-c", ...)
 and, for printable input, the ``text`` it stands for. :class:`Decoder` turns
 raw bytes into keys incrementally, so a multibyte character or an escape
-sequence split across reads still decodes; :func:`read_key` reads one key from
-a file descriptor, using select() to tell a lone ESC from a sequence.
+sequence split across reads still decodes; :class:`Keys` reads keys from a
+file descriptor, using select() to tell a lone ESC from a sequence.
 """
 
 from __future__ import annotations
@@ -93,7 +93,21 @@ class Decoder:
                     keys.append(key)
                     self._buffer = self._buffer[length:]
                     continue
-                if not final and _could_extend(self._buffer):
+                length = _csi_length(self._buffer)
+                if length is not None:
+                    keys.append(Key("unknown"))
+                    self._buffer = self._buffer[length:]
+                    continue
+                length = _ss3_length(self._buffer)
+                if length is not None:
+                    keys.append(Key("unknown"))
+                    self._buffer = self._buffer[length:]
+                    continue
+                if not final and (
+                    self._buffer.startswith(b"\x1b[")
+                    or self._buffer.startswith(b"\x1bO")
+                    or _could_extend(self._buffer)
+                ):
                     break
                 keys.append(Key("escape"))
                 self._buffer = self._buffer[1:]
@@ -128,6 +142,29 @@ def _could_extend(buffer: bytes) -> bool:
     return any(sequence.startswith(buffer) for sequence in _RAW_SEQUENCES)
 
 
+def _csi_length(buffer: bytes) -> int | None:
+    """Length of a complete CSI sequence (ESC [ params intermediates final)."""
+    if not buffer.startswith(b"\x1b["):
+        return None
+    index = 2
+    while index < len(buffer) and 0x30 <= buffer[index] <= 0x3F:
+        index += 1
+    while index < len(buffer) and 0x20 <= buffer[index] <= 0x2F:
+        index += 1
+    if index < len(buffer) and 0x40 <= buffer[index] <= 0x7E:
+        return index + 1
+    return None
+
+
+def _ss3_length(buffer: bytes) -> int | None:
+    """Length of a complete SS3 sequence (ESC O final), e.g. F1 or shift-tab."""
+    if not buffer.startswith(b"\x1bO") or len(buffer) < 3:
+        return None
+    if 0x40 <= buffer[2] <= 0x7E:
+        return 3
+    return None
+
+
 def _key(char: str) -> Key:
     name = _CONTROL.get(char)
     if name is not None:
@@ -143,34 +180,38 @@ def decode(data: bytes, encoding: str = "utf-8") -> list[Key]:
     return decoder.feed(data) + decoder.flush()
 
 
-# Keys decoded from bytes already read but not yet returned, per descriptor.
-_pending: dict[int, list[Key]] = {}
+class Keys:
+    """Reads decoded keys from a file descriptor.
 
+    Holds the incremental decoder and the queue of keys decoded alongside the
+    one returned, so a multibyte character or escape sequence split across
+    reads is never lost between calls.
+    """
 
-def read_key(fd: int, encoding: str = "utf-8") -> Key:
-    """Read one key from fd, waiting ESC_TIMEOUT to tell ESC from a sequence."""
-    queued = _pending.get(fd)
-    if queued:
-        key = queued.pop(0)
-        if not queued:
-            del _pending[fd]
-        return key
-    decoder = Decoder(encoding)
-    keys: list[Key] = []
-    while not keys:
-        data = os.read(fd, 1)
-        if not data:
-            return Key("eof")
-        keys = decoder.feed(data)
-        while not keys and decoder.escape_pending:
-            if not select.select([fd], [], [], ESC_TIMEOUT)[0]:
-                keys = decoder.flush()
-                break
-            data = os.read(fd, 1)
+    def __init__(self, fd: int, encoding: str = "utf-8") -> None:
+        self.fd = fd
+        self.encoding = encoding
+        self.decoder = Decoder(encoding)
+        self._queue: list[Key] = []
+
+    def read(self) -> Key:
+        """Read one key from the descriptor, waiting ESC_TIMEOUT to tell ESC from a sequence."""
+        if self._queue:
+            return self._queue.pop(0)
+        while True:
+            data = os.read(self.fd, 1)
             if not data:
-                keys = decoder.flush()
-                break
-            keys = decoder.feed(data)
-    if len(keys) > 1:
-        _pending[fd] = keys[1:]
-    return keys[0]
+                return Key("eof")
+            keys = self.decoder.feed(data)
+            while not keys and self.decoder.escape_pending:
+                if not select.select([self.fd], [], [], ESC_TIMEOUT)[0]:
+                    keys = self.decoder.flush()
+                    break
+                data = os.read(self.fd, 1)
+                if not data:
+                    keys = self.decoder.flush()
+                    break
+                keys = self.decoder.feed(data)
+            if keys:
+                self._queue.extend(keys[1:])
+                return keys[0]
