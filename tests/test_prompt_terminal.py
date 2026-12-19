@@ -112,6 +112,15 @@ class TerminalTests(unittest.TestCase):
                 self.setcbreak.assert_not_called()
             self.setcbreak.assert_called_once_with(7)
 
+    def test_closing_the_terminal_inside_suspend_never_reenters_cbreak(self):
+        term = self.terminal()
+        with term:
+            self.setcbreak.reset_mock()
+            with term.suspend():
+                term.__exit__(None, None, None)  # the terminal goes away mid-suspend
+            self.assertEqual(term._suspend_depth, 0)
+            self.setcbreak.assert_not_called()
+
     def test_suspend_after_exit_does_not_touch_the_terminal(self):
         with self.terminal() as term:
             pass

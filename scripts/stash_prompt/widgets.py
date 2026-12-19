@@ -10,6 +10,7 @@ An active prompt redraws in place; once submitted it collapses to the
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -63,6 +64,22 @@ class Writer:
 def _one_line(text: str) -> str:
     """Collapse tabs and line breaks: one logical line must stay one row."""
     return text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+_ANSI_SEQUENCE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-_])"
+)
+
+
+def _clean(text: str) -> str:
+    """Caller text without control characters or raw escape sequences.
+
+    Applied when composing a line, never inside :meth:`_Block._format`: the
+    theme's own SGR sequences are added around the cleaned text and must
+    survive.
+    """
+    text = _ANSI_SEQUENCE.sub("", str(text))
+    return "".join(char for char in text if char in "\t\n\r" or char.isprintable())
 
 
 class _Block:
@@ -128,21 +145,21 @@ def _move(key, index: int, count: int) -> int | None:
 
 
 def _submitted(theme: Theme, message: str) -> str:
-    return theme.style("dim", f"{theme.glyph('submitted')}  {message}")
+    return f"{theme.style('dim', theme.glyph('submitted'))}  {_clean(message)}"
 
 
 def _answer(theme: Theme, answer: str) -> str:
-    return f"{theme.glyph('bar')}  {theme.style('dim', answer)}"
+    return f"{theme.glyph('bar')}  {theme.style('dim', _clean(answer))}"
 
 
 def _active(theme: Theme, message: str) -> str:
-    return f"{theme.glyph('active')}  {message}"
+    return f"{theme.glyph('active')}  {_clean(message)}"
 
 
 def _choice(theme: Theme, glyph: str, option: Option) -> str:
-    text = f"{theme.glyph('bar')}  {theme.glyph(glyph)} {option.label}"
+    text = f"{theme.glyph('bar')}  {theme.glyph(glyph)} {_clean(option.label)}"
     if option.hint:
-        text += " " + theme.style("dim", option.hint)
+        text += " " + theme.style("dim", _clean(option.hint))
     return text
 
 
@@ -163,7 +180,7 @@ def intro(
 ) -> None:
     """Open the session with the app title."""
     theme = _theme(theme)
-    writer.line(clip(f"{theme.glyph('intro')}  {title}", width, theme.glyph("ellipsis")))
+    writer.line(clip(f"{theme.glyph('intro')}  {_clean(title)}", width, theme.glyph("ellipsis")))
     writer.line(theme.glyph("bar"))
 
 
@@ -175,7 +192,9 @@ def outro(
 ) -> None:
     """Close the session."""
     theme = _theme(theme)
-    writer.line(clip(f"{theme.glyph('outro')}  {message}".rstrip(), width, theme.glyph("ellipsis")))
+    writer.line(
+        clip(f"{theme.glyph('outro')}  {_clean(message)}".rstrip(), width, theme.glyph("ellipsis"))
+    )
 
 
 def note(
@@ -190,13 +209,15 @@ def note(
     if title:
         writer.line(
             clip(
-                f"{theme.glyph('bar')}  {theme.style('bold', title)}",
+                f"{theme.glyph('bar')}  {theme.style('bold', _clean(title))}",
                 width,
                 theme.glyph("ellipsis"),
             )
         )
     for line in str(message).splitlines() or [""]:
-        writer.line(clip(f"{theme.glyph('bar')}  {line}", width, theme.glyph("ellipsis")))
+        writer.line(
+            clip(f"{theme.glyph('bar')}  {_clean(line)}", width, theme.glyph("ellipsis"))
+        )
 
 
 def select(
@@ -287,9 +308,9 @@ def multiselect(
             else hint
         )
         if shown_hint:
-            lines.append(f"{theme.glyph('bar')}  {theme.style('dim', shown_hint)}")
+            lines.append(f"{theme.glyph('bar')}  {theme.style('dim', _clean(shown_hint))}")
         if warning:
-            lines.append(f"{theme.glyph('bar')}  {theme.style('yellow', warning)}")
+            lines.append(f"{theme.glyph('bar')}  {theme.style('yellow', _clean(warning))}")
         lines.append(theme.glyph("outro"))
         block.draw(lines)
 
@@ -339,7 +360,7 @@ def text(
 
     def body() -> str:
         if not value:
-            return theme.style("dim", placeholder)
+            return theme.style("dim", _clean(placeholder))
         if cursor < len(value):
             return value[:cursor] + theme.style("inverse", value[cursor]) + value[cursor + 1 :]
         return value + theme.style("inverse", " ")
@@ -470,7 +491,7 @@ class Spinner:
 
     def _line(self, symbol: str, message: str) -> str:
         return clip(
-            _one_line(f"{self.theme.glyph('bar')}  {symbol} {message}"),
+            _one_line(f"{self.theme.glyph('bar')}  {symbol} {_clean(message)}"),
             self.width,
             self.theme.glyph("ellipsis"),
         )
@@ -525,7 +546,7 @@ def summary(
     """Write the given summary lines, clipped to the width."""
     theme = _theme(theme)
     for line in lines:
-        writer.line(clip(_one_line(line), width, theme.glyph("ellipsis")))
+        writer.line(clip(_one_line(_clean(line)), width, theme.glyph("ellipsis")))
 
 
 __all__ = [

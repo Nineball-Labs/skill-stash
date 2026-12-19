@@ -189,6 +189,18 @@ class SelectTests(WidgetCase):
         self.select(Key("enter"), options=["first\nsecond\tthird"])
         self.assertEqual(self.visible(), ["◇  Pick one", "│  first second third", "│"])
 
+    def test_caller_text_cannot_smuggle_control_sequences(self):
+        self.select(Key("enter"), options=["la\x1b[2Jbel\x07"])
+        output = self.output()
+        self.assertNotIn("\x1b[2J", output)  # no clear-screen from a label
+        self.assertNotIn("\x07", output)
+        self.assertEqual(self.visible(), ["◇  Pick one", "│  label", "│"])
+
+    def test_a_message_with_a_cursor_move_is_neutralized(self):
+        select(FakeKeys(Key("enter")), self.writer, "Pick\x1b[5A", ["one"], self.theme)
+        self.assertNotIn("\x1b[5A", self.output())
+        self.assertIn("Pick", self.output())
+
     def test_the_current_choice_is_a_filled_circle(self):
         with self.assertRaises(Stop):
             self.select(Key("down"))
@@ -407,6 +419,10 @@ class ChromeTests(WidgetCase):
         note(self.writer, "two\nlines", title="Title", theme=self.theme)
         self.assertEqual(self.visible(), ["│  Title", "│  two", "│  lines"])
 
+    def test_note_strips_control_characters_from_title_and_message(self):
+        note(self.writer, "two\x1b[5A\nlines\x07", title="Ti\x1b[2Jtle", theme=self.theme)
+        self.assertEqual(self.visible(), ["│  Title", "│  two", "│  lines"])
+
     def test_summary_renders_the_given_lines(self):
         summary(self.writer, ["Saved demo", "Installed 2 files"], self.theme)
         self.assertEqual(self.visible(), ["Saved demo", "Installed 2 files"])
@@ -456,9 +472,9 @@ class EncodingAndColorTests(WidgetCase):
         self.run_select(Theme(color=True))
         self.assertRegex(self.output(), r"\x1b\[[0-9;]*m")
 
-    def test_submitted_line_is_dimmed(self):
+    def test_submitted_line_dims_the_symbol_and_the_answer(self):
         select(FakeKeys(Key("enter")), self.writer, "Pick", ["one"], Theme(color=True))
-        self.assertIn("\x1b[2m◇  Pick\x1b[0m", self.output())
+        self.assertIn("\x1b[2m◇\x1b[0m  Pick", self.output())
         self.assertIn("\x1b[2mone\x1b[0m", self.output())
 
     def test_ascii_encoding_covers_every_widget(self):
@@ -543,6 +559,16 @@ class PrompterTests(WidgetCase):
                 "└  Done",
             ],
         )
+
+    def test_facade_defaults_to_the_terminal_size(self):
+        with mock.patch("stash_prompt.terminal.size", return_value=(100, 40)):
+            prompter = Prompter(FakeKeys(), self.writer, self.theme)
+        self.assertEqual((prompter.width, prompter.height), (100, 40))
+
+    def test_facade_keeps_an_injected_size(self):
+        with mock.patch("stash_prompt.terminal.size", return_value=(100, 40)):
+            prompter = Prompter(FakeKeys(), self.writer, self.theme, width=60, height=20)
+        self.assertEqual((prompter.width, prompter.height), (60, 20))
 
     def test_facade_spinner(self):
         prompter = Prompter(FakeKeys(), self.writer, self.theme)

@@ -104,8 +104,11 @@ class Terminal:
         try:
             yield
         finally:
-            self._suspend_depth -= 1
-            if self._suspend_depth == 0:
+            # The terminal may have been closed while this suspension was in
+            # flight (its __exit__ resets the depth); never go negative and
+            # never re-enter cbreak mode on a terminal that has been left.
+            self._suspend_depth = max(0, self._suspend_depth - 1)
+            if self._suspend_depth == 0 and self._entered:
                 tty.setcbreak(self._fd)
 
     def _install_signal_handlers(self) -> None:

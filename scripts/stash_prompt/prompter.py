@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-from . import widgets
+from . import terminal, widgets
 from .theme import Theme
 from .widgets import Spinner, Writer
 
@@ -27,6 +27,10 @@ class Prompter:
         self.keys = keys
         self.writer = writer
         self.theme = Theme() if theme is None else theme
+        if width is None or height is None:
+            columns, lines = terminal.size()
+            width = columns if width is None else width
+            height = lines if height is None else height
         self.width = width
         self.height = height
 
