@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 import stash_common as common
-from stash_flows import library, save, settings
+from stash_flows import library, presets, save, settings
 from stash_prompt.prompter import Prompter
 from stash_prompt.widgets import Cancel, Interrupt
 
@@ -77,7 +77,7 @@ def default_entries() -> list[Entry]:
         Entry("Save a skill", save.flow),
         Entry("Import settings", settings.flow),
         Entry("Browse/show/remove library items", library.flow),
-        Entry("Create/edit/install a preset", placeholder("Create/edit/install a preset")),
+        Entry("Create/edit/install a preset", presets.flow),
         Entry("Set up agent roles for a project", placeholder("Set up agent roles for a project")),
         Entry("Doctor", placeholder("Doctor")),
         Entry("Update", placeholder("Update")),
@@ -91,8 +91,8 @@ ENTRIES = default_entries()
 def run_menu(prompt: Prompter, ctx: Context, entries: list[Entry] | None = None) -> int:
     """Loop over the menu until Quit (0), Esc (0) or Ctrl-C (130).
 
-    After every flow the menu returns with a blank line separating the flow's
-    output from the next menu, the way Clack stacks prompts.
+    After every flow the menu returns with one gutter row separating the
+    flow's output from the next menu, the way Clack stacks prompts.
     """
     entries = ENTRIES if entries is None else list(entries)
     prompt.intro("stash-skill")

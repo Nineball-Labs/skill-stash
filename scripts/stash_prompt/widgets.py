@@ -172,6 +172,8 @@ def _wrap_display(text: str, limit: int) -> list[str]:
             if split is None:
                 rows.append("".join(current))
                 current, used = [], 0
+                if char == " ":
+                    continue  # the hard break consumes the space, like a space break
             else:
                 end, start = split
                 rows.append("".join(current[:end]))
@@ -230,8 +232,16 @@ def _choice(theme: Theme, glyph: str, option: Option) -> str:
 
 
 def _settled(theme: Theme, message: str, answer: str) -> list[str]:
-    """The collapsed log entry: dim question, dim answer, blank gutter."""
-    return [_submitted(theme, message), _answer(theme, answer), theme.glyph("bar")]
+    """The collapsed log entry: dim question, dim answer, blank gutter.
+
+    An empty answer is omitted rather than drawn as an empty row, so the
+    entry still ends with exactly one bare bar.
+    """
+    rows = [_submitted(theme, message)]
+    if answer:
+        rows.append(_answer(theme, answer))
+    rows.append(theme.glyph("bar"))
+    return rows
 
 
 def _abandon(block: _Block, theme: Theme, message: str, reason: str) -> None:
@@ -384,13 +394,18 @@ def multiselect(
     width: int | None = None,
     required: bool = False,
     hint: str | None = None,
+    checked=(),
 ) -> list[int]:
-    """Pick any number of options; space toggles, Enter returns the indices."""
+    """Pick any number of options; space toggles, Enter returns the indices.
+
+    ``checked`` pre-selects indices, so editing an existing selection starts
+    from what is already there.
+    """
     theme = _theme(theme)
     options = _options(options)
     if not options:
         raise ValueError("multiselect needs at least one option")
-    chosen: set[int] = set()
+    chosen: set[int] = {position for position in checked if 0 <= position < len(options)}
     index = 0
     warning: str | None = None
     block = _Block(writer, theme, width)
@@ -653,7 +668,7 @@ def summary(
     theme: Theme | None = None,
     width: int | None = None,
 ) -> None:
-    """Write summary lines in the gutter, hard-wrapped at the width.
+    """Write summary lines in the gutter, wrapped at the width.
 
     Wrapping keeps every character except a space a break lands on: a long
     saved path continues on the next gutter row instead of being clipped away.

@@ -294,6 +294,13 @@ class MultiselectTests(WidgetCase):
         self.assertIn("◼ alpha", self.output())
         self.assertIn("◻ beta", self.output())
 
+    def test_checked_starts_from_an_existing_selection(self):
+        self.assertEqual(self.multiselect(Key("enter"), checked=[1]), [1])
+        # A pre-checked row toggles off like any other.
+        self.assertEqual(
+            self.multiselect(Key("down"), Key("space", " "), Key("enter"), checked=[1]), []
+        )
+
     def test_five_row_terminal_drops_the_optional_hint(self):
         options = [f"option-{index}" for index in range(8)]
         with self.assertRaises(Stop):
@@ -337,6 +344,10 @@ class TextTests(WidgetCase):
 
     def test_enter_on_empty_returns_an_empty_string(self):
         self.assertEqual(self.text(Key("enter")), "")
+
+    def test_an_empty_answer_settles_without_an_empty_row(self):
+        self.text(Key("enter"))
+        self.assertEqual(self.visible(), ["◇  Name", "│"])
 
     def test_escape_raises_cancel(self):
         with self.assertRaises(Cancel):
@@ -596,6 +607,13 @@ class ChromeTests(WidgetCase):
         content = [row[3:] for row in rows[:-1]]
         self.assertEqual(content, ["aaaa", "bbbb", "cccc"])
         self.assertEqual(" ".join(content), "aaaa bbbb cccc")
+
+    def test_summary_hard_break_consumes_the_space(self):
+        # No separator in the first 8 cells: the break is hard, and the space
+        # it lands on is consumed like a space break instead of starting a row.
+        summary(self.writer, ["xxxxxxxx yyy"], self.theme, width=11)
+        rows = [row for row in self.screen() if row]
+        self.assertEqual(rows, ["│  xxxxxxxx", "│  yyy", "│"])
 
     def test_summary_hard_breaks_a_run_without_separators(self):
         line = "x" * 100

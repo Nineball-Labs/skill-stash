@@ -68,6 +68,7 @@ class Prompter:
         required: bool = False,
         height: int | None = None,
         hint: str | None = None,
+        checked=(),
     ) -> list[int]:
         return widgets.multiselect(
             self.keys,
@@ -79,6 +80,7 @@ class Prompter:
             self.width,
             required,
             hint,
+            checked,
         )
 
     def text(

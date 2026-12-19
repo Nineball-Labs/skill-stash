@@ -102,14 +102,13 @@ def _remove(prompt: Prompter, ctx: Context, catalog: dict, kind: str, name: str)
     except Refusal as refusal:
         prompt.note(str(refusal), title="Cannot remove")
         return 1
-    prompt.summary([line.message for line in outcome.lines])
+    lines = [line.message for line in outcome.lines]
     if outcome.code == 0 and plan.users:
-        prompt.summary(
-            [
-                f"Preset(s) {', '.join(plan.users)} still reference {plan.name!r}; "
-                "they will report it missing."
-            ]
+        lines.append(
+            f"Preset(s) {', '.join(plan.users)} still reference {plan.name!r}; "
+            "they will report it missing."
         )
+    prompt.summary(lines)
     return outcome.code
 
 

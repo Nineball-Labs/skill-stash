@@ -202,7 +202,7 @@ class LibraryFlowTests(SandboxCase):
         self.assertEqual(self.run_flow(prompt), 0)
         self.assertEqual(self.catalog()["assets"], [])
         self.assertIn("Removed setting 'claude-global' from the library.", prompt.summaries)
-        self.assertFalse((self.lib / "config" / "settings.json").exists())
+        self.assertFalse((self.lib / "config" / "claude-global.json").exists())
 
     def test_missing_saved_file_still_cleans_the_catalog_entry(self):
         self.stash_skill()

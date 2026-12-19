@@ -152,12 +152,17 @@ class FlowPrompter:
     """
 
     def __init__(self, texts=(), multis=(), confirms=(), selects=()) -> None:
+        # Imported here: helpers is imported before scripts/ is on sys.path.
+        from stash_prompt.theme import Theme
+
+        self.theme = Theme()
         self.texts = list(texts)
         self.multis = list(multis)
         self.confirms = list(confirms)
         self.selects = list(selects)
         self.questions: list[tuple] = []
         self.menus: list[list[tuple[str, str]]] = []
+        self.checked: list[list[int]] = []
         self.selects_shown: list[list] = []
         self.notes: list[tuple[str | None, str]] = []
         self.summaries: list[str] = []
@@ -168,9 +173,10 @@ class FlowPrompter:
         answer = self.texts.pop(0)
         return answer or default
 
-    def multiselect(self, message, options, required=False, height=None, hint=None):
+    def multiselect(self, message, options, required=False, height=None, hint=None, checked=()):
         self.questions.append(("multiselect", message))
         self.menus.append([(option.label, option.hint) for option in options])
+        self.checked.append(list(checked))
         return self.multis.pop(0)
 
     def select(self, message, options, default=0, height=None):
