@@ -10,15 +10,12 @@ function directly.
 from __future__ import annotations
 
 import json
-import os
 import sys
 import unittest
-from contextlib import contextmanager
-from unittest import mock
 
 from helpers import SETUP as SETUP_PATH
 from helpers import SandboxCase, snapshot_tree
-from tui_helpers import add_scripts_path
+from tui_helpers import add_scripts_path, in_sandbox
 
 add_scripts_path()
 
@@ -32,18 +29,6 @@ PRESET = bridge.load("stash_cli_preset")
 DOCTOR = bridge.load("stash_cli_doctor")
 SETUP = bridge.load("stash_cli_setup")
 UPDATE = bridge.load("stash_cli_update")
-
-
-@contextmanager
-def in_sandbox(case: SandboxCase):
-    """Make in-process code see the same HOME, XDG, PATH and cwd as the CLI."""
-    previous = os.getcwd()
-    os.chdir(case.cwd)
-    try:
-        with mock.patch.dict(os.environ, case.env(), clear=True):
-            yield
-    finally:
-        os.chdir(previous)
 
 
 class ParityTests(SandboxCase):

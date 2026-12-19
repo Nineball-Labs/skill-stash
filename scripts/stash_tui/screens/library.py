@@ -61,7 +61,7 @@ class LibraryModel:
     def empty(self) -> bool:
         return not self.catalog.get("skills") and not self.catalog.get("assets")
 
-    def sort_key(self, kind: str, item: dict) -> tuple:
+    def sort_key(self, item: dict) -> tuple:
         name = item["name"]
         if self.sort == "location":
             return (item.get("install_to") or "", name)
@@ -69,7 +69,7 @@ class LibraryModel:
 
     def items(self, kind: str) -> list[dict]:
         found = cli_library().group(self.catalog, kind, self.search, self.library)
-        return sorted(found, key=lambda item: self.sort_key(kind, item))
+        return sorted(found, key=self.sort_key)
 
     def groups(self) -> list[tuple[str, list[dict]]]:
         """The groups to show, in CLI order; a search hides empty groups."""
@@ -202,7 +202,7 @@ class MembershipEditor(Screen):
             if y < rect.bottom:
                 canvas.addstr(
                     y, rect.x,
-                    clip("No presets yet. Create one with: stash-skill preset add NAME SKILL...", rect.width),
+                    clip(cli_preset().EMPTY_PRESETS, rect.width),
                     "info",
                 )
             return

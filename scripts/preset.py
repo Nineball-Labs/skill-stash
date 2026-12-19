@@ -79,6 +79,9 @@ def empty_problem(name: str) -> str:
     return f"nothing to add to {name!r}; pass skills or --settings NAME"
 
 
+EMPTY_PRESETS = "No presets yet. Create one with: stash-skill preset add NAME SKILL..."
+
+
 def add_message(name: str, entry: dict, created: bool) -> str:
     """The line `preset add` prints on success, shared with the TUI."""
     verb = "Created" if created else "Updated"
@@ -264,7 +267,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         print(f"Refused: {error}", file=sys.stderr)
         return 1
     if not catalog["presets"]:
-        print("No presets yet. Create one with: stash-skill preset add NAME SKILL...")
+        print(EMPTY_PRESETS)
         return 0
     for preset in sorted(catalog["presets"], key=lambda item: item["name"]):
         print(describe(preset))
@@ -345,21 +348,31 @@ def plan_install(
         source = library / path if isinstance(path, str) else None
         if source is None or not source.is_dir() or not (source / "SKILL.md").is_file():
             missing.append(f"skill content: {name}")
+    for name in settings:
+        if name not in asset_records:
+            continue
+        path = asset_records[name].get("path")
+        source = library / path if isinstance(path, str) else None
+        if source is None or not source.is_file():
+            missing.append(f"setting content: {name}")
     if missing:
         subject = "preset references members" if preset is not None else "members"
         raise Refusal(
             "Refused",
             f"{subject} missing from the library:\n"
             + "\n".join(f"  {line}" for line in missing),
+            code="missing-members",
         )
 
     if _blank_target(to):
         # Path("") is the cwd: never install into whatever directory happens
         # to be current because the destination was left blank.
-        raise Refusal("Refused", "install target must not be empty")
+        raise Refusal("Refused", "install target must not be empty", code="empty-target")
     target = Path(os.path.abspath(Path(to).expanduser()))
     if target.exists() and not target.is_dir():
-        raise Refusal("Refused", f"install target is not a directory: {target}")
+        raise Refusal(
+            "Refused", f"install target is not a directory: {target}", code="target-not-directory"
+        )
 
     setting_dests = {
         name: common.expand_home(
@@ -385,6 +398,7 @@ def plan_install(
             "Refused",
             "destination already exists (use --force to replace):\n"
             + "\n".join(f"  {line}" for line in dict.fromkeys(conflicts)),
+            code="destination-conflict",
         )
     return InstallPlan(
         target, skills, settings, setting_dests, skill_records, asset_records, force, preset

@@ -12,12 +12,10 @@ import curses
 import json
 import os
 import unittest
-from contextlib import contextmanager
 from pathlib import Path
-from unittest import mock
 
 from helpers import SandboxCase, snapshot_tree
-from tui_helpers import FakeCanvas, add_scripts_path
+from tui_helpers import FakeCanvas, add_scripts_path, in_sandbox
 
 add_scripts_path()
 
@@ -29,18 +27,6 @@ from stash_tui.theme import Theme  # noqa: E402
 
 LIBRARY = bridge.load("stash_cli_library")
 PRESET = bridge.load("stash_cli_preset")
-
-
-@contextmanager
-def in_sandbox(case: SandboxCase):
-    """Make in-process code see the same HOME, XDG and cwd as the CLI."""
-    previous = os.getcwd()
-    os.chdir(case.cwd)
-    try:
-        with mock.patch.dict(os.environ, case.env(), clear=True):
-            yield
-    finally:
-        os.chdir(previous)
 
 
 class LibraryCase(SandboxCase):

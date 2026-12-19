@@ -10,6 +10,8 @@ from __future__ import annotations
 import curses
 from dataclasses import dataclass
 
+import stash_common as common
+
 from .layout import Rect
 from .screens.base import Screen
 from .theme import SELECTED
@@ -333,7 +335,11 @@ def centered(rect: Rect, width: int, height: int) -> Rect:
 
 
 class TextField:
-    """One line of editable text with a label; the cursor stays at the end."""
+    """One line of editable text with a label; the cursor stays at the end.
+
+    lines() takes the drawing width: when the text does not fit, it shows a
+    window ending at the caret instead of clipping the tail you are typing.
+    """
 
     def __init__(self, label: str, value: str = "", editable: bool = True) -> None:
         self.label = label
@@ -354,9 +360,17 @@ class TextField:
             return True
         return False
 
-    def lines(self, focused: bool = False) -> list[tuple[str, str | None]]:
+    def lines(self, focused: bool = False, width: int | None = None) -> list[tuple[str, str | None]]:
         marker = "_" if focused and self.editable else ""
-        return [(f" {self.label}: {self.value}{marker}", None)]
+        text = f" {self.label}: {self.value}{marker}"
+        if width is None or width <= 0 or len(text) <= width:
+            return [(text, None)]
+        tail = self.value + marker
+        head = f" {self.label}: …"
+        room = width - len(head)
+        if room >= 1:
+            return [(head + tail[-room:], None)]
+        return [("…" + tail[-(width - 1):] if width > 1 else tail[-width:], None)]
 
 
 class Checkbox:
@@ -426,11 +440,13 @@ class ModelPicker:
 
     The list is what `opencode models` printed, or None when it is not
     available. Typing filters it live (a leading ? is ignored, like the CLI);
-    j/k move the highlighted match; enter accepts the highlighted model, a
-    number into the matches, a listed model by name, or free text that matches
-    the pattern. Free text the list does not contain waits in pending until the
+    j/k move the highlighted match while the search is empty; enter accepts the
+    highlighted model, a listed model by name, or free text that matches the
+    pattern. Free text the list does not contain waits in pending until the
     caller confirms it with use_anyway() or drops it with decline().
     """
+
+    VISIBLE = 8
 
     def __init__(self, available, pattern, current: str = "") -> None:
         self.available = list(available) if available is not None else None
@@ -467,7 +483,9 @@ class ModelPicker:
         text = self.entry.value.strip()
         matches = self.filtered()
         if not text:
-            if matches:
+            if self.current:
+                self.choose(self.current)  # enter keeps the current value
+            elif matches:
                 self.choose(matches[self.index])
             else:
                 self.message = "type to search or enter provider/model"
@@ -501,10 +519,10 @@ class ModelPicker:
             return True
         if self.pending is not None:
             return False  # the caller's confirmation dialog owns the keys
-        if key in ("j", curses.KEY_DOWN):
+        if key == curses.KEY_DOWN or (key == "j" and not self.entry.value):
             self.move(1)
             return True
-        if key in ("k", curses.KEY_UP):
+        if key == curses.KEY_UP or (key == "k" and not self.entry.value):
             self.move(-1)
             return True
         if key in ENTER_KEYS:
@@ -516,18 +534,31 @@ class ModelPicker:
             return True
         return False
 
-    def lines(self) -> list[tuple[str, str | None]]:
+    def window(self) -> tuple[int, int]:
+        """The slice of matches drawn around the highlighted one."""
+        matches = self.filtered()
+        if len(matches) <= self.VISIBLE:
+            return 0, len(matches)
+        start = max(0, min(self.index - self.VISIBLE // 2, len(matches) - self.VISIBLE))
+        return start, start + self.VISIBLE
+
+    def lines(self, width: int = 0) -> list[tuple[str, str | None]]:
         lines: list[tuple[str, str | None]] = []
         if self.available is None:
             lines.append((" (`opencode models` is not available; type model names yourself.)", "info"))
         else:
             lines.append((f" {len(self.available)} models from `opencode models`; type to search them.", "info"))
         lines.append((f" current: {self.current or 'not set'}", None))
-        lines += self.entry.lines(True)
+        lines += self.entry.lines(True, width)
         matches = self.filtered()
-        for position, model in enumerate(matches[:8], 1):
-            style = SELECTED if position - 1 == self.index else None
-            lines.append((f" {position:>3}. {model}", style))
+        start, end = self.window()
+        if start:
+            lines.append((f" … {start} above", "info"))
+        for position in range(start, end):
+            style = SELECTED if position == self.index else None
+            lines.append((f" {position + 1:>3}. {matches[position]}", style))
+        if end < len(matches):
+            lines.append((f" … {len(matches) - end} below", "info"))
         if self.available is not None and not matches:
             lines.append((" no match; enter still checks the typed name", "info"))
         if self.message:
@@ -691,6 +722,26 @@ class ResultPanel:
         return used
 
 
+def reload_catalog(app) -> str | None:
+    """Reload the app's catalog; a refusal message when it changed under a form.
+
+    Forms plan against the catalog they opened with. If catalog.json changed on
+    disk meanwhile (another process, another terminal), writing that snapshot
+    would clobber it, so the caller must refuse once and re-plan.
+    """
+    try:
+        fresh = common.load_catalog(app.library)
+    except (OSError, ValueError, common.CatalogError) as error:
+        return f"Could not reload the catalog: {error}"
+    if fresh != app.catalog:
+        app.catalog = fresh
+        return (
+            "The library catalog changed on disk; the plan was refreshed from it. "
+            "Review it and press enter again."
+        )
+    return None
+
+
 class ModalForm(Screen):
     """A centered modal form: focusable widgets, a preview and a discard prompt.
 
@@ -718,7 +769,7 @@ class ModalForm(Screen):
         """The focusable widgets, in tab order."""
         return []
 
-    def body_lines(self) -> list[tuple[str, str | None]]:
+    def body_lines(self, width: int = 0) -> list[tuple[str, str | None]]:
         """Everything drawn above the preview: the fields themselves."""
         return []
 
@@ -747,7 +798,7 @@ class ModalForm(Screen):
         count = len(self.widgets())
         self.focus = max(0, min(self.focus, count - 1)) if count else 0
         lines = list(self.preview_lines())
-        if self.message:
+        if self.message and not any(text.strip() == self.message for text, _ in lines):
             lines.append((self.message, "error"))
         self.preview.set(lines)
         self.app.dirty = self.is_dirty()
@@ -755,6 +806,14 @@ class ModalForm(Screen):
     def changed(self) -> None:
         self.message = ""
         self.sync()
+
+    def catalog_changed(self) -> bool:
+        """Refuse once when catalog.json changed under the form (see reload_catalog)."""
+        problem = reload_catalog(self.app)
+        if problem is None:
+            return False
+        self.message = problem
+        return True
 
     def close(self) -> None:
         self.closed = True
@@ -826,7 +885,7 @@ class ModalForm(Screen):
         width = min(rect.width, self.width)
         inner = max(1, width - 4)
         body = self.wrapped(
-            [(self.title, "accent"), ("", None), *self.body_lines()], inner
+            [(self.title, "accent"), ("", None), *self.body_lines(inner)], inner
         )
         help_lines = self.wrapped([(self.help, "info")], inner)
         preview_rows = len(self.preview.wrapped(inner))

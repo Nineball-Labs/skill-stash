@@ -31,11 +31,9 @@ from ..widgets import (
     Table,
     TextField,
     clip,
+    reload_catalog,
     wrap_lines,
 )
-
-EMPTY_MESSAGE = "No presets yet. Create one with: stash-skill preset add NAME SKILL..."
-
 
 def cli_preset():
     """The preset CLI script as a module (loaded once through the bridge)."""
@@ -205,6 +203,9 @@ class PresetForm(ModalForm):
         return f"Refused: {reason}" if reason else None
 
     def submit(self) -> None:
+        if self.catalog_changed():
+            self.sync()
+            return
         problem = self.problem()
         if problem:
             self.message = problem
@@ -262,11 +263,11 @@ class PresetForm(ModalForm):
 
     # ---- rendering -----------------------------------------------------
 
-    def body_lines(self) -> list[tuple[str, str | None]]:
+    def body_lines(self, width: int = 0) -> list[tuple[str, str | None]]:
         focused = self.focused()
         lines: list[tuple[str, str | None]] = []
         if self.preset_name is None:
-            lines += self.name.lines(focused is self.name)
+            lines += self.name.lines(focused is self.name, width)
         else:
             lines.append((f" editing the members of {self.preset_name!r}", "accent"))
         lines.append((" members:", "accent"))
@@ -281,6 +282,10 @@ class PresetForm(ModalForm):
         skills = len(self.checked_of("skill"))
         settings = len(self.checked_of("setting"))
         lines.append((f" selected: {skills} skills, {settings} settings", None))
+        if self.preset_name is not None and self.original and not self.checked():
+            lines.append(
+                (" warning: unchecking every member removes the preset and its install records", "warn")
+            )
         if self.preset_name is None:
             style = "info" if problem else "ok"
             lines.append((" [ Create ]  enter creates the preset", style))
@@ -332,9 +337,6 @@ class PresetInstallForm(Screen):
     def focused(self):
         return self.force if self.focus == "force" else self.destination
 
-    def can_install(self) -> bool:
-        return self.outcome is None and self.plan is not None
-
     def sync(self) -> None:
         """Re-run the whole preflight (it never writes) and split its refusal."""
         if self.outcome is not None:
@@ -356,9 +358,9 @@ class PresetInstallForm(Screen):
             lines = error.message.splitlines()
             self.message = f"Refused: {lines[0]}" if lines else str(error)
             rest = [line.strip() for line in lines[1:] if line.strip()]
-            if rest and "missing from the library" in lines[0]:
+            if error.code == "missing-members":
                 self.missing = rest
-            elif rest:
+            elif error.code == "destination-conflict":
                 self.conflicts = rest
 
     def reason(self) -> str:
@@ -421,7 +423,11 @@ class PresetInstallForm(Screen):
         elif key == "\t":
             self.focus = "force" if self.focus == "destination" else "destination"
         elif key in ENTER_KEYS:
+            problem = reload_catalog(self.app)
             self.sync()
+            if problem is not None:
+                self.message = problem
+                return
             if self.plan is not None:
                 self.execute()
         elif self.focused().handle(key):
@@ -447,7 +453,7 @@ class PresetInstallForm(Screen):
             )
             line(f" {self.button()}", "ok")
             return
-        for text, style in self.destination.lines(self.focus == "destination"):
+        for text, style in self.destination.lines(self.focus == "destination", rect.width):
             line(text, style)
         for text, style in self.force.lines(self.focus == "force"):
             line(text, style)
@@ -633,6 +639,10 @@ class PresetsView(Screen):
             self.banner.set(form.result_message, "ok")
         keep = form.preset_name or (form.name.value if form.applied else self.selected())
         self.refresh(keep=keep)
+        if self.mode == "detail" and self.detail is not None and self.detail.preset() is None:
+            # The last member was unchecked: the preset (and its installs) is gone.
+            self.detail = None
+            self.mode = "table"
 
     # ---- removal -------------------------------------------------------
 
@@ -719,7 +729,7 @@ class PresetsView(Screen):
             self.detail.render(canvas, remaining)
         elif not self.table.rows:
             if not remaining.empty:
-                canvas.addstr(y, rect.x, clip(EMPTY_MESSAGE, rect.width), "info")
+                canvas.addstr(y, rect.x, clip(cli_preset().EMPTY_PRESETS, rect.width), "info")
         else:
             self.table.render(canvas, remaining)
         if self.dialog is not None:

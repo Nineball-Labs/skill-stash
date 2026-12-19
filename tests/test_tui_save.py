@@ -192,11 +192,38 @@ class SaveTests(SaveCase):
         with in_sandbox(self):
             with self.assertRaises(Refusal) as caught:
                 SAVE.plan_save(self.lib, skill, name="../x")
-            self.assertIn("unsafe skill name", str(caught.exception))
+            self.assertIn("could not derive a safe skill name", str(caught.exception))
             # A safe override still works and stays under skills/.
             plan = SAVE.plan_save(self.lib, skill, name="renamed")
             self.assertEqual(plan.destination, self.lib / "skills" / "renamed")
         self.assertFalse((self.tmp / "x").exists())
+
+    def test_a_catalog_changed_under_the_form_is_refused_once(self):
+        skill = self.make_skill(self.src, "alpha")
+        other = self.make_skill(self.tmp / "other", "beta")
+        with in_sandbox(self):
+            app, form = self.open_form()
+            self.type_text(form, str(skill))
+            self.assertTrue(form.can_save())
+            run = self.save_skill(str(other), "--library-dir", str(self.lib))
+            self.assertEqual(run.code, 0, run.err)
+            before = snapshot_tree(self.lib)
+
+            app.handle_key("\n")  # would clobber the catalog snapshot: refused
+            self.assertFalse(form.closed)
+            self.assertIn("changed on disk", form.message)
+            self.assertEqual(snapshot_tree(self.lib), before)
+            self.assertEqual(
+                [item["name"] for item in LIBRARY.common.load_catalog(self.lib)["skills"]],
+                ["beta"],
+            )
+
+            app.handle_key("\n")  # the refreshed plan goes through
+            self.assertTrue(form.closed)
+        self.assertEqual(
+            sorted(item["name"] for item in LIBRARY.common.load_catalog(self.lib)["skills"]),
+            ["alpha", "beta"],
+        )
 
 
 class CloseTests(SaveCase):

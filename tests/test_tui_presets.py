@@ -166,6 +166,8 @@ class NewPresetTests(PresetCase):
         self.assertEqual(empty.code, 1)
         with in_sandbox(self):
             view = self.view()
+            before_lib = snapshot_tree(self.lib)
+            before_target = snapshot_tree(self.target)
             view.handle("n")
             form = view.form
             for char in "Frontend!":
@@ -173,6 +175,8 @@ class NewPresetTests(PresetCase):
             form.handle("\n")
             self.assertIn("preset name must match [a-z0-9][a-z0-9._-]*: 'Frontend!'", form.message)
             self.assertIn(form.message, unsafe.err)
+            self.assertEqual(snapshot_tree(self.lib), before_lib)
+            self.assertEqual(snapshot_tree(self.target), before_target)
 
             view.handle("\x1b")  # discard the dirty form
             view.handle("y")
@@ -185,6 +189,8 @@ class NewPresetTests(PresetCase):
             form.handle("\n")
             self.assertIn("nothing to add to 'frontend'; pass skills or --settings NAME", form.message)
             self.assertIn(form.message, empty.err)
+            self.assertEqual(snapshot_tree(self.lib), before_lib)
+            self.assertEqual(snapshot_tree(self.target), before_target)
 
     def test_membership_edits_round_trip_through_the_catalog(self):
         self.save("alpha")
@@ -273,6 +279,23 @@ class RemoveTests(PresetCase):
             view.banner.message, "Removed preset frontend together with its install records"
         )
 
+    def test_unchecking_the_last_member_warns_then_returns_to_the_table(self):
+        self.save("alpha")
+        self.add_preset("add", "frontend", "alpha")
+        self.install_preset()
+        with in_sandbox(self):
+            view = self.view()
+            view.handle("\n")  # detail
+            view.handle("a")  # the membership form
+            form = view.form
+            form.handle(" ")  # uncheck the only member
+            warning = " ".join(text for text, _ in form.preview_lines())
+            self.assertIn("removes the preset and its install records", warning)
+            view.handle("\n")
+        self.assertEqual(self.catalog()["presets"], [])
+        self.assertEqual(view.mode, "table")
+        self.assertIsNone(view.detail)
+
 
 class InstallTests(PresetCase):
     def open_install(self, destination: str | None = None) -> PresetInstallForm:
@@ -306,8 +329,10 @@ class InstallTests(PresetCase):
                 ["skill: gamma", "setting: gone", "skill content: beta"],
             )
             before_lib = snapshot_tree(self.lib)
+            before_target = snapshot_tree(self.target)
             view.handle("\n")
             self.assertEqual(snapshot_tree(self.lib), before_lib)
+            self.assertEqual(snapshot_tree(self.target), before_target)
             self.assertFalse(self.target.exists())
             text = self.render(app).text()
         self.assertIn("[ Install ]  disabled: 3 member(s) missing from the library", text)
@@ -362,9 +387,8 @@ class InstallTests(PresetCase):
 
     def test_partial_failure_records_what_landed_and_shows_the_banner(self):
         self.save("alpha")
-        self.save_settings()
+        live_settings = self.save_settings()
         self.add_preset("add", "frontend", "alpha", "--settings", "claude-global")
-        saved_settings = self.lib / self.catalog()["assets"][0]["path"]
         with in_sandbox(self):
             view = self.view()
             view.handle("i")
@@ -373,7 +397,10 @@ class InstallTests(PresetCase):
             form.force.checked = True
             form.sync()
             self.assertIsNotNone(form.plan)
-            saved_settings.unlink()  # the saved content vanishes after the preflight
+            # The live settings directory turns into a file after the
+            # preflight, so the settings write fails once the skills landed.
+            shutil.rmtree(live_settings.parent)
+            live_settings.parent.write_text("not a directory")
             view.handle("\n")
         self.assertIsNotNone(form.outcome)
         self.assertEqual(form.outcome.code, 1)
@@ -411,6 +438,19 @@ class InstallTests(PresetCase):
         self.assertIn("install ledger:", text)
         self.assertIn("installed: skills at", text)
         self.assertIn("finished; esc closes", text)
+
+    def test_deleted_saved_settings_content_disables_install(self):
+        self.save("alpha")
+        self.save_settings()
+        self.add_preset("add", "frontend", "alpha", "--settings", "claude-global")
+        saved = self.lib / self.catalog()["assets"][0]["path"]
+        saved.unlink()
+        with in_sandbox(self):
+            view = self.view()
+            view.handle("i")
+            form = view.install
+            self.assertIsNone(form.plan)
+            self.assertIn("setting content: claude-global", form.missing)
 
     def test_plan_install_refuses_an_empty_path_target(self):
         self.save("alpha")

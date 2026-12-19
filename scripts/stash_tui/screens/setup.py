@@ -104,6 +104,7 @@ class SetupView(Screen):
         self.field_index = 0  # 0 is the project field, then the profile fields
         self.target: Path | None = None
         self.existing: dict | None = None
+        self.config_problem = ""
         self.roles: list[dict] = []
         self.profile: dict[str, TextField] = {}
         self.models: dict[str, str] = {}
@@ -112,7 +113,6 @@ class SetupView(Screen):
         self.picker_role: str | None = None
         self.models_queried = False
         self.models_cache: list[str] | None = None
-        self.models_status = ""
         self.models_only = Checkbox("models only (--models): change only the role table and model lines")
         self.force = Checkbox("force replace differing files")
         self.claude_on = True
@@ -140,6 +140,10 @@ class SetupView(Screen):
         self.outcome = []
         self.picker = None
         self.picker_role = None
+        self.config_problem = ""
+        self.models_only.checked = False
+        self.force.checked = False
+        self.claude_on = True
         setup = cli_setup()
         target = Path(os.path.abspath(Path(self.project.value.strip() or ".").expanduser()))
         self.target = None
@@ -153,6 +157,9 @@ class SetupView(Screen):
             self.existing = setup.load_setup(target)
         except setup.SetupError as error:
             self.existing = None
+            # The CLI aborts on an invalid setup.json; planning on top of it
+            # (especially with force) could overwrite it, so refuse until fixed.
+            self.config_problem = str(error)
             self.banner.set(f"Refused: {error}", "error")
         try:
             self.roles = setup.load_roles(self.app.library)
@@ -212,7 +219,10 @@ class SetupView(Screen):
             return "no roles loaded from roles.json"
         missing = [role["id"] for role in self.roles if not self.models.get(role["id"])]
         if missing:
-            return "no model chosen for: " + ", ".join(missing)
+            return (
+                "no model chosen for: " + ", ".join(missing)
+                + " (pass --model ROLE=provider/model for each)"
+            )
         try:
             cli_setup().check_values(
                 self.profile_values(), {k: v for k, v in self.models.items() if v}
@@ -245,10 +255,8 @@ class SetupView(Screen):
         if role is None:
             return
         if not self.models_queried:
-            self.models_status = "querying models…"
             self.models_cache = cli_setup().list_models()
             self.models_queried = True
-            self.models_status = ""
         self.picker_role = role["id"]
         self.picker = ModelPicker(
             self.models_cache, cli_setup().MODEL_PATTERN, self.models.get(role["id"], "")
@@ -278,10 +286,16 @@ class SetupView(Screen):
 
     def refresh_plan(self) -> None:
         """Recompute statuses from build_plan and the same read_text comparison."""
+        row = self.install_table.selected_row()
+        keep = row.ref if row is not None else None
         self.planned, self.changes, self.notes, self.conflicts = {}, {}, [], []
         self.plan_error = ""
         if self.target is None:
             self.plan_error = "no project loaded"
+            self.install_table.set_rows([])
+            return
+        if self.config_problem:
+            self.plan_error = self.config_problem
             self.install_table.set_rows([])
             return
         setup = cli_setup()
@@ -292,11 +306,16 @@ class SetupView(Screen):
                 raise setup.SetupError(
                     f"no {setup.SETUP_FILE} in {self.target}; run the full setup first"
                 )
+            profile = (
+                self.existing["profile"]
+                if self.models_only.checked and self.existing is not None
+                else self.profile_values()
+            )
             planned, notes = setup.build_plan(
                 self.target,
                 self.app.library,
                 self.roles,
-                self.profile_values(),
+                profile,
                 dict(self.models),
                 self.models_only.checked,
                 self.force.checked,
@@ -316,7 +335,7 @@ class SetupView(Screen):
             for relative, text in planned.items()
             if setup.read_text(self.target / relative) != text
         }
-        self.rebuild_install()
+        self.rebuild_install(keep=keep)
 
     def rebuild_install(self, keep=None) -> None:
         setup = cli_setup()
@@ -617,7 +636,7 @@ class SetupView(Screen):
             y += 1
         if y < rect.bottom:
             focused = self.step == 0 and self.field_index == 0
-            text = self.project.lines(focused)[0][0]
+            text = self.project.lines(focused, rect.width)[0][0]
             canvas.addstr(y, rect.x, clip(text, rect.width), None)
             y += 1
         return y
@@ -627,7 +646,7 @@ class SetupView(Screen):
         for index, (key, field) in enumerate(self.profile.items(), start=1):
             if y >= rect.bottom:
                 return
-            text = field.lines(index == self.field_index)[0][0]
+            text = field.lines(index == self.field_index, rect.width)[0][0]
             canvas.addstr(y, rect.x, clip(text, rect.width), None)
             y += 1
         problem = self.profile_problem()
@@ -659,10 +678,7 @@ class SetupView(Screen):
                     return
                 canvas.addstr(y, rect.x, clip(part, rect.width), "accent")
                 y += 1
-        if self.models_status and y < rect.bottom:
-            canvas.addstr(y, rect.x, clip(f" {self.models_status}", rect.width), "warn")
-            y += 1
-        for text, style in self.picker.lines():
+        for text, style in self.picker.lines(rect.width):
             if y >= rect.bottom:
                 return
             canvas.addstr(y, rect.x, clip(text, rect.width), style)
@@ -696,7 +712,11 @@ class SetupView(Screen):
             tail.append((f" [ Write ]  enter confirms {len(self.changes)} file(s)", "ok"))
         else:
             tail.append((" [ Write ]  already up to date", "info"))
-        height = max(0, rect.bottom - y - len(tail))
+        height = max(
+            0,
+            rect.bottom - y
+            - sum(len(wrap_lines([text], max(1, rect.width - 1))) for text, _ in tail),
+        )
         if height >= 3:
             self.install_table.render(canvas, Rect(y, rect.x, height, rect.width))
             drawn = 2 + min(len(self.install_table.rows), height - 2)

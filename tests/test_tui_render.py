@@ -107,12 +107,29 @@ class FrameTests(unittest.TestCase):
         app = make_app()
         app.error = "Catalog is unreadable"
         app.update_badge = "update ready"
-        text = render(app).text()
+        canvas = render(app)
+        text = canvas.text()
         self.assertIn("Catalog is unreadable", text)
         self.assertIn("update ready", text)
+        self.assertIn("error", [style for _, style in canvas.cells.values()])
 
     def test_too_small_message(self):
         self.assertIn("too small", render(make_app(), 40, 10).text())
+
+    def test_a_zero_sized_canvas_renders_nothing(self):
+        for width, height in ((0, 0), (0, 24), (80, 0)):
+            with self.subTest(width=width, height=height):
+                make_app().render(FakeCanvas(width, height))
+
+    def test_footer_leaves_the_bottom_right_cell_blank(self):
+        app = make_app()
+        app.show_toast("T" * 20)
+        canvas = render(app)
+        # The toast is right-aligned at column 78; the last cell is only the
+        # fill's blank, never a footer write (which a real terminal drops).
+        self.assertEqual(canvas.cells[(23, 78)], ("T", "accent"))
+        self.assertEqual(canvas.cells[(23, 79)], (" ", None))
+        self.assertIn("q quit", canvas.line(23))
 
     def test_out_of_bounds_write_is_rejected(self):
         canvas = FakeCanvas(10, 3)
@@ -127,6 +144,18 @@ class FrameTests(unittest.TestCase):
         app.show_toast("Saved", seconds=5)
         self.assertTrue(app.toast_active())
         now[0] += 6
+        self.assertFalse(app.toast_active())
+
+    def test_toast_queue_shows_each_message_until_it_expires(self):
+        now = [0.0]
+        app = make_app(clock=lambda: now[0])
+        app.show_toast("first", seconds=5)
+        app.show_toast("second", seconds=10)
+        self.assertEqual(app.toast, "first")
+        now[0] = 6.0
+        self.assertEqual(app.toast, "second")
+        now[0] = 11.0
+        self.assertEqual(app.toast, "")
         self.assertFalse(app.toast_active())
 
     def test_quit_needs_confirmation_for_a_dirty_form(self):
@@ -209,14 +238,40 @@ class ColorTests(unittest.TestCase):
     def test_selection_is_reverse_not_color(self):
         self.assertEqual(Theme(no_color=True).attr(SELECTED), curses.A_REVERSE)
 
+    def test_init_pairs_resolves_every_token_to_a_color_attribute(self):
+        with mock.patch.dict(os.environ, {"NO_COLOR": ""}):
+            theme = Theme()
+        with (
+            mock.patch("curses.has_colors", return_value=True),
+            mock.patch("curses.start_color"),
+            mock.patch("curses.use_default_colors"),
+            mock.patch("curses.init_pair") as init_pair,
+            mock.patch("curses.color_pair", side_effect=lambda pair: pair * 8),
+        ):
+            theme.init_pairs()
+        attrs = [theme.attr(token) for token in TOKENS]
+        self.assertTrue(all(attrs), attrs)
+        self.assertEqual(len(set(attrs)), len(TOKENS))
+        self.assertEqual(init_pair.call_count, len(TOKENS))
+
     def test_text_is_unchanged_without_color(self):
         with mock.patch.dict(os.environ, {"NO_COLOR": ""}):
             no_color = make_app(theme=Theme(no_color=True))
             default = make_app(theme=Theme())
+        # Seed real attributes: without a terminal init_pairs resolves every
+        # token to 0, and comparing two all-zero themes proves nothing.
+        default.theme._attrs = {
+            token: index + 1 for index, token in enumerate(TOKENS)
+        }
         canvas = render(no_color)
-        self.assertEqual(canvas.text(), render(default).text())
+        colored = render(default)
+        self.assertEqual(canvas.text(), colored.text())
         for attr in canvas.styles():
             self.assertIn(attr, (0, curses.A_REVERSE))
+        self.assertTrue(
+            any(attr not in (0, curses.A_REVERSE) for attr in colored.styles()),
+            "the seeded color attributes never reached the canvas",
+        )
 
 
 if __name__ == "__main__":

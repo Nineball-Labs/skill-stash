@@ -1,7 +1,8 @@
 """The Workbench frame: header, rail, pane, footer, toasts and modals.
 
-App holds the state and draws through a Canvas; the only curses state it
-touches lives in run(), so tests drive it with a fake canvas and injected keys.
+App holds the state and draws through a Canvas; curses state (the screen,
+colors and keypad) is only touched in run(), so tests drive it with a fake
+canvas and injected keys. The curses KEY_* values it compares are plain ints.
 """
 
 from __future__ import annotations
@@ -63,8 +64,7 @@ class App:
         self.section = 0
         self.focus = RAIL
         self.running = True
-        self.toast = ""
-        self.toast_until = 0.0
+        self.toasts: list[tuple[str, float]] = []
         self.error = ""
         self.modals: list[Screen] = []
         self.dirty = False
@@ -155,11 +155,23 @@ class App:
             self.system_view().ensure_loaded()
 
     def show_toast(self, message: str, seconds: float = 3.0) -> None:
-        self.toast = message
-        self.toast_until = self.clock() + seconds
+        self.active_toasts()  # drop expired ones first
+        self.toasts.append((message, self.clock() + seconds))
+
+    def active_toasts(self) -> list[tuple[str, float]]:
+        """The unexpired toasts, oldest first (the queue is pruned here)."""
+        now = self.clock()
+        self.toasts = [(message, until) for message, until in self.toasts if now < until]
+        return self.toasts
+
+    @property
+    def toast(self) -> str:
+        """The toast currently shown (the oldest unexpired one)."""
+        active = self.active_toasts()
+        return active[0][0] if active else ""
 
     def toast_active(self) -> bool:
-        return bool(self.toast) and self.clock() < self.toast_until
+        return bool(self.active_toasts())
 
     def push_modal(self, screen: Screen) -> None:
         self.modals.append(screen)
@@ -218,6 +230,8 @@ class App:
 
     def render(self, canvas) -> None:
         width, height = canvas.size()
+        if width <= 0 or height <= 0:
+            return  # nothing can be drawn, not even the too-small message
         canvas.fill(Rect(0, 0, height, width))
         frame = layout(width, height)
         if frame.too_small:
@@ -297,7 +311,11 @@ class App:
         if rect.empty:
             return
         right = self.toast if self.toast_active() else ""
-        canvas.addstr(rect.y, 0, _spread(self.footer_hints(), right, rect.width), "accent")
+        # The bottom-right cell of a real terminal cannot be written, so the
+        # footer ends one column early and lets that cell stay blank.
+        canvas.addstr(
+            rect.y, 0, _spread(self.footer_hints(), right, max(0, rect.width - 1)), "accent"
+        )
 
     def footer_hints(self) -> str:
         if self.modals:

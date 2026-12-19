@@ -208,10 +208,8 @@ def plan_save(
     name = common.sanitize_name(source.name) if name is None else name
     if not name or not common.SAFE_NAME.fullmatch(name):
         # The CLI validates its derived name first, but the TUI calls this
-        # directly: never let a name escape skills/.
-        raise Refusal(
-            "Refused", f"unsafe skill name {name!r} (must match [a-z0-9][a-z0-9._-]*)"
-        )
+        # directly: never let a name escape skills/. Keep the CLI's wording.
+        raise Refusal("Refused", "could not derive a safe skill name from the directory")
     skills_dir = library / "skills"
     destination = skills_dir / name
     if os.path.lexists(destination):  # also catches a dangling symlink

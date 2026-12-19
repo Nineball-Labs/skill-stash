@@ -118,6 +118,11 @@ class ImportSettingsForm(ModalForm):
     def submit(self) -> None:
         if self.outcome is not None and self.outcome.code == 0:
             return
+        if self.catalog_changed():
+            self.outcome = None
+            self.refresh()
+            super().sync()
+            return
         if not self.can_submit():
             self.message = self.problem or "fix the refused files first"
             return
@@ -131,12 +136,12 @@ class ImportSettingsForm(ModalForm):
 
     # ---- rendering -----------------------------------------------------
 
-    def body_lines(self) -> list[tuple[str, str | None]]:
+    def body_lines(self, width: int = 0) -> list[tuple[str, str | None]]:
         focused = self.focused()
         lines: list[tuple[str, str | None]] = [(" settings files:", "accent")]
         lines += self.files.lines(focused is self.files)
-        lines += self.add_file.lines(focused is self.add_file)
-        name_lines = self.name.lines(focused is self.name)
+        lines += self.add_file.lines(focused is self.add_file, width)
+        name_lines = self.name.lines(focused is self.name, width)
         if len(self.files.items) != 1:
             name_lines = [(text + "  (only for a single file)", None) for text, _ in name_lines]
         lines += name_lines

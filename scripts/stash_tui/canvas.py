@@ -7,8 +7,35 @@ canvas and never needs a terminal.
 from __future__ import annotations
 
 import curses
+import sys
 
 from .layout import Rect
+
+# What to draw instead of a character the terminal encoding cannot represent.
+ASCII_GLYPHS = {
+    "⬆": "^",
+    "⬇": "v",
+    "←": "<-",
+    "→": "->",
+    "↑": "^",
+    "↓": "v",
+    "…": "...",
+    "•": "*",
+}
+
+
+def ascii_fallback(text: str, encoding: str | None) -> str:
+    """text with unsupported glyphs replaced, for terminals without Unicode."""
+    if not encoding:
+        return text
+    try:
+        text.encode(encoding)
+        return text
+    except (UnicodeEncodeError, LookupError):
+        for glyph, replacement in ASCII_GLYPHS.items():
+            text = text.replace(glyph, replacement)
+        # Anything else the encoding still cannot take becomes a plain ?.
+        return text.encode(encoding, "replace").decode(encoding, "replace")
 
 
 class Canvas:
@@ -38,9 +65,10 @@ class Canvas:
 class CursesCanvas(Canvas):
     """A Canvas over a curses window."""
 
-    def __init__(self, window, theme) -> None:
+    def __init__(self, window, theme, encoding: str | None = None) -> None:
         self.window = window
         self.theme = theme
+        self.encoding = encoding if encoding is not None else getattr(sys.stdout, "encoding", None)
 
     def size(self) -> tuple[int, int]:
         height, width = self.window.getmaxyx()
@@ -56,7 +84,7 @@ class CursesCanvas(Canvas):
         limit = width - x
         if y == height - 1:
             limit -= 1  # the bottom-right cell cannot be written
-        text = text[: max(0, limit)]
+        text = ascii_fallback(text, self.encoding)[: max(0, limit)]
         if not text:
             return
         try:

@@ -189,6 +189,9 @@ class SaveSkillForm(ModalForm):
         super().handle(key)
 
     def submit(self) -> None:
+        if self.catalog_changed():
+            self.sync()
+            return
         if self.plan is None:
             self.message = self.problem or "nothing to save yet"
             return
@@ -203,18 +206,18 @@ class SaveSkillForm(ModalForm):
 
     # ---- rendering -----------------------------------------------------
 
-    def body_lines(self) -> list[tuple[str, str | None]]:
+    def body_lines(self, width: int = 0) -> list[tuple[str, str | None]]:
         focused = self.focused()
-        lines = list(self.skill.lines(focused is self.skill))
+        lines = list(self.skill.lines(focused is self.skill, width))
         if self.is_bare_name():
             lines.append((" search directories:", "accent"))
             lines += self.dirs.lines(focused is self.dirs)
             if self.resolved is not None:
                 lines.append((f" resolved: {self.resolved}", "ok"))
-            lines += self.add_dir.lines(focused is self.add_dir)
-        lines += self.source.lines(focused is self.source)
-        lines += self.install.lines(focused is self.install)
-        lines += self.library.lines(False)
+            lines += self.add_dir.lines(focused is self.add_dir, width)
+        lines += self.source.lines(focused is self.source, width)
+        lines += self.install.lines(focused is self.install, width)
+        lines += self.library.lines(False, width)
         return lines
 
     def preview_lines(self) -> list[tuple[str, str | None]]:

@@ -11,6 +11,7 @@ class Refusal(Exception):
 
     prefix: str
     message: str
+    code: str | None = None  # a stable reason for callers, never printed
 
     def __str__(self) -> str:
         return f"{self.prefix}: {self.message}"

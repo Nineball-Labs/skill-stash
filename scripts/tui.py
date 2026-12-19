@@ -35,6 +35,15 @@ def main(argv: list[str] | None = None) -> int:
         print(INSTEAD, file=sys.stderr)
         return 1
 
+    term = os.environ.get("TERM", "")
+    if term in ("", "dumb"):
+        print(
+            f"Refused: the terminal type TERM={term or '(unset)'} cannot run the TUI.",
+            file=sys.stderr,
+        )
+        print(INSTEAD, file=sys.stderr)
+        return 1
+
     os.umask(0o077)  # nothing the TUI writes may be group/other readable
     try:
         import curses

@@ -105,7 +105,11 @@ class UpdateView(Screen):
     def handle(self, key) -> None:
         self.ensure_loaded()
         if key == "\t":
-            self.button = (self.button + 1) % len(BUTTONS)
+            if self.button == len(BUTTONS) - 1:
+                self.button = 0
+                self.app.focus = "rail"  # tab past the last button leaves the pane
+            else:
+                self.button += 1
         elif key in ENTER_KEYS:
             self.run_button(self.button)
         elif key == "c":

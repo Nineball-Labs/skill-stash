@@ -262,11 +262,11 @@ class PickerTests(SetupCase):
                 view.picker.message, "Expected provider/model[#variant] without spaces."
             )
 
-    def test_models_are_queried_once_per_session_and_the_status_is_visible(self):
-        seen: list[str] = []
+    def test_models_are_queried_once_per_session_and_cached(self):
+        calls: list[int] = []
 
         def fake_list():
-            seen.append(view.models_status)
+            calls.append(1)
             return ["a/b"]
 
         with in_sandbox(self):
@@ -279,7 +279,7 @@ class PickerTests(SetupCase):
                 self.assertEqual(view.models_cache, ["a/b"])
                 view.handle("\x1b")  # close the picker
                 view.handle("\n")  # reopen: the cache answers
-        self.assertEqual(seen, ["querying models…"])
+        self.assertEqual(len(calls), 1)
 
     def test_escape_closes_the_picker_without_changing_the_model(self):
         with in_sandbox(self):
@@ -391,6 +391,65 @@ class InstallTests(SetupCase):
             self.to_install_step(view)
             view.handle("m")
         self.assertIn("run the full setup first", view.plan_error)
+
+    def test_an_invalid_setup_json_is_a_hard_stop(self):
+        path = self.project / SETUP.SETUP_FILE
+        path.parent.mkdir(parents=True)
+        path.write_text("{not json")
+        with in_sandbox(self):
+            view = self.view()
+            self.assertIn("invalid .agents/setup.json", view.banner.message)
+            view.models = self.all_models()
+            view.rebuild_models()
+            self.to_install_step(view)
+            self.assertIn("invalid .agents/setup.json", view.plan_error)
+            self.assertEqual(view.install_table.rows, [])
+            view.handle("f")  # force must not clear the refusal
+            self.assertIn("invalid .agents/setup.json", view.plan_error)
+            before = snapshot_tree(self.project)
+            view.handle("\n")
+            self.assertIsNone(view.dialog)
+            self.assertEqual(snapshot_tree(self.project), before)
+
+    def test_models_only_plans_the_stored_profile_not_the_edited_one(self):
+        self.full_setup()
+        with in_sandbox(self):
+            view = self.view()
+            self.to_install_step(view)
+            view.handle("m")
+            view.profile["project_name"].value = "Leaked edit"
+            view.handle("r")
+            stored = json.loads(view.planned[SETUP.SETUP_FILE])
+        self.assertEqual(stored["profile"]["project_name"], "project")
+
+    def test_a_failed_write_reports_what_landed(self):
+        with in_sandbox(self):
+            view = self.view()
+            view.models = self.all_models()
+            view.rebuild_models()
+            self.to_install_step(view)
+            blocked = self.project / ".agents" / "routing.md"
+            blocked.parent.mkdir(parents=True, exist_ok=True)
+            blocked.mkdir()  # a directory where the write must go
+            view.handle("\n")
+            view.handle("y")
+            outcome = " ".join(text for text, _ in view.outcome)
+            banner = view.banner.message
+        self.assertIn("Wrote .agents/setup.json", outcome)
+        self.assertIn("Error:", outcome)
+        self.assertIn("Error:", banner)
+        self.assertTrue((self.project / ".agents" / "setup.json").is_file())
+
+    def test_reloading_a_project_resets_the_install_toggles(self):
+        with in_sandbox(self):
+            view = self.view()
+            view.models_only.checked = True
+            view.force.checked = True
+            view.claude_on = False
+            view.load_project()
+        self.assertFalse(view.models_only.checked)
+        self.assertFalse(view.force.checked)
+        self.assertTrue(view.claude_on)
 
     def test_no_writes_before_the_final_confirmation(self):
         with in_sandbox(self):

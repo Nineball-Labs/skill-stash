@@ -40,8 +40,6 @@ class Rect:
 class Layout:
     """The frame regions for one terminal size."""
 
-    width: int
-    height: int
     too_small: bool
     rail_collapsed: bool
     header: Rect
@@ -61,8 +59,6 @@ def layout(width: int, height: int) -> Layout:
     body_height = max(0, footer_y - body_y)
     rail_width = 0 if rail_collapsed else min(RAIL_WIDTH, max(0, width - PANE_MIN_WIDTH))
     return Layout(
-        width=width,
-        height=height,
         too_small=too_small,
         rail_collapsed=rail_collapsed,
         header=Rect(0, 0, header_height, width),

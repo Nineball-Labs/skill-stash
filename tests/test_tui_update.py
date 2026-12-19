@@ -181,6 +181,19 @@ class CheckNowTests(UpdateCase):
             app.handle_key("\n")
         self.assertEqual((self.checkout / "file.txt").read_text(), "two\n")
 
+    def test_tab_cycles_back_to_the_rail_after_the_last_button(self):
+        app = App(self.tmp / "lib", {}, theme=Theme(no_color=True))
+        app.section = 4
+        app.system_tab = 1
+        app.focus = "pane"
+        with in_sandbox_with(self, SKILL_STASH_ROOT=str(self.checkout)):
+            app.handle_key("\t")
+            self.assertEqual((app.focus, app.update_view.button), ("pane", 1))
+            app.handle_key("\t")  # past the last button: back to the rail
+            self.assertEqual((app.focus, app.update_view.button), ("rail", 0))
+            app.handle_key("\t")  # and into the pane again
+            self.assertEqual((app.focus, app.update_view.button), ("pane", 0))
+
 
 class RefusalTests(UpdateCase):
     def test_dirty_worktree_refusal_shows_the_cli_text(self):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import curses
 
-from ..keys import KEYMAP
+from ..keys import CONTEXTS, KEYMAP
 from ..layout import Rect
 from ..screens.base import Screen
 from ..widgets import Pager, centered, clip
@@ -28,9 +28,9 @@ TITLES = {
 def keymap_lines(keymap: dict) -> list[str]:
     """The keymap as readable lines: a title per context, one line per binding."""
     lines: list[str] = []
-    for context, bindings in keymap.items():
+    for context in CONTEXTS:
         lines.append(TITLES.get(context, context.replace("_", " ").title()))
-        lines.extend(f"  {keys:<16} {action}" for keys, action in bindings)
+        lines.extend(f"  {keys:<16} {action}" for keys, action in keymap[context])
         lines.append("")
     return lines
 

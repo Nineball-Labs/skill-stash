@@ -37,7 +37,9 @@ class ImportCase(SandboxCase):
         return path
 
     def open_form(self):
-        app = App(self.lib, {}, theme=Theme(no_color=True))
+        path = self.lib / "catalog.json"
+        catalog = json.loads(path.read_text()) if path.exists() else {}
+        app = App(self.lib, catalog, theme=Theme(no_color=True))
         form = ImportSettingsForm(app)
         app.push_modal(form)
         return app, form

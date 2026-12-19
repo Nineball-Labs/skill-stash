@@ -340,10 +340,29 @@ shared location or a Git repository. Treat the library as private data.
 
 On an interactive terminal, `stash-skill tui` opens the Workbench: a
 full-screen, keyboard-only interface for the library, saving skills and
-settings, presets, setup, doctor and update. It works at 80x24 and without
-color, takes the same `--library-dir DIR`, and turns color off with
-`NO_COLOR` or `--no-color`. Piped input or output is refused with a pointer
-back to the command line; the CLI and its `--json` output are unchanged.
+settings, presets, setup, doctor and update. It takes the same
+`--library-dir DIR` as the other commands.
+
+It works at 80x24, the minimum size: a smaller terminal shows a
+"Terminal too small" line instead of a broken frame. The main keys (press `?`
+for the full list):
+
+- `1`-`5` (or `j`/`k` on the rail): Library, Save, Presets, Setup, System
+- `tab`: move between the section rail and the pane
+- `enter`: open the selected item, field or action; `esc`: back or cancel
+- `/`: filter a table; `?`: the help overlay
+- `q` or `ctrl-c`: quit (a form with unsaved input asks before discarding it)
+
+Color is turned off with `--no-color` or `NO_COLOR` (any non-empty value);
+selection stays reverse video so it survives monochrome terminals. Glyphs the
+terminal encoding cannot draw fall back to ASCII. `TERM=dumb` (or no `TERM`)
+and piped input or output are refused with a pointer back to the command line,
+whose output is unchanged.
+
+The launcher reserves `tui` as a subcommand, like `import-settings`, `preset`,
+`setup`, `update`, `list`, `show`, `remove` and `doctor`: to save a skill folder
+literally named `tui`, pass its path (`./tui`) or call
+`scripts/save-skill.py` directly.
 
 ## Tests
 
@@ -369,6 +388,11 @@ scripts/save-skill.py  skill saving
 scripts/import-settings.py  settings saving
 scripts/preset.py      preset management and installation
 scripts/setup.py       agent role setup for a project
+scripts/library.py     list, show and remove saved items
+scripts/doctor.py      read-only library and installation checks
+scripts/update.py      fast-forward self-update and the cached update notice
+scripts/tui.py         the Workbench entry (TTY/TERM gate, curses loop)
+scripts/stash_tui/     the Workbench: frame, screens, widgets, theme, bridge
 scripts/stash_common.py     shared scanning, catalog and path helpers
 templates/             role templates setup renders (routing, agents, command)
 tests/                 unittest suite
