@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 from typing import TYPE_CHECKING
 
 import stash_common as common
@@ -26,6 +27,8 @@ from stash_prompt.widgets import Cancel, Option
 from stash_results import Refusal
 
 if TYPE_CHECKING:  # the menu imports this module, so never import it at runtime
+    from pathlib import Path
+
     from stash_flows.menu import Context
     from stash_prompt.prompter import Prompter
 
@@ -101,12 +104,12 @@ def _selected(options: list[Option], indices: list[int]) -> tuple[list[str], lis
 
 
 def _select_members(
-    prompt: Prompter, catalog: dict, entry: dict | None
+    prompt: Prompter, catalog: dict, entry: dict | None, title: str
 ) -> tuple[list[str], list[str]] | None:
     """Multiselect the preset's members, pre-checked from entry; None if empty."""
     options = _member_options(catalog)
     if not options:
-        prompt.note("nothing saved in the library yet", title="Cannot edit preset")
+        prompt.note("nothing saved in the library yet", title=title)
         return None
     chosen = prompt.multiselect("Members", options, checked=_checked_indices(options, entry))
     return _selected(options, chosen)
@@ -158,27 +161,30 @@ def _write(prompt: Prompter, ctx: Context, catalog: dict, title: str) -> bool:
 
 
 def _create(prompt: Prompter, ctx: Context) -> None:
-    """Name a preset, pick its members and create it (or extend it)."""
-    name = _ask_name(prompt)
+    """Name a new preset, pick its members and create it."""
     catalog = _load(prompt, ctx)
     if catalog is None:
         return
-    entry = PRESET.find_preset(catalog, name)
-    selected = _select_members(prompt, catalog, entry)
+    while True:
+        name = _ask_name(prompt)
+        if PRESET.find_preset(catalog, name) is None:
+            break
+        # Create never extends an existing preset: unchecking one of its
+        # members must not be silently ignored.
+        prompt.note(
+            f"Refused: a preset named {name!r} already exists; "
+            "pick it from the list and use Edit members.",
+            title="Cannot create preset",
+        )
+    selected = _select_members(prompt, catalog, None, "Cannot create preset")
     if selected is None:
         return
     skills, settings = selected
     if not skills and not settings:
         prompt.note(f"Refused: {PRESET.empty_problem(name)}", title="Cannot create preset")
         return
-    exists = entry is not None
-    prompt.note(
-        _member_text(skills, settings),
-        title="Add to this preset?" if exists else "Create this preset?",
-    )
-    if not prompt.confirm(
-        f"{'Update' if exists else 'Create'} preset {name!r}?", default=not exists
-    ):
+    prompt.note(_member_text(skills, settings), title="Create this preset?")
+    if not prompt.confirm(f"Create preset {name!r}?", default=True):
         return
 
     catalog = _load(prompt, ctx)  # re-read before the write
@@ -203,7 +209,7 @@ def _edit(prompt: Prompter, ctx: Context, entry: dict) -> None:
     if entry is None:
         prompt.note(f"Refused: no preset named {name!r}", title="Cannot edit preset")
         return
-    selected = _select_members(prompt, catalog, entry)
+    selected = _select_members(prompt, catalog, entry, "Cannot edit preset")
     if selected is None:
         return
     skills, settings = selected
@@ -239,17 +245,26 @@ def _edit(prompt: Prompter, ctx: Context, entry: dict) -> None:
         prompt.note(f"Refused: no preset named {name!r}", title="Cannot edit preset")
         return
     messages = []
+    created = False
     try:
         # Add first: swapping the last member then keeps the preset and its
         # install records instead of deleting and recreating it.
         if added_skills or added_settings:
             entry, created = PRESET.add_members(catalog, name, added_skills, added_settings)
-            messages.append(PRESET.add_message(name, entry, created))
         if removed_skills or removed_settings:
             entry, removed_whole = PRESET.remove_members(
                 catalog, name, removed_skills, removed_settings
             )
-            messages.append(PRESET.remove_message(name, entry, removed_whole))
+            if removed_whole:
+                messages.append(PRESET.remove_message(name, entry, removed_whole))
+            elif added_skills or added_settings:
+                # Both happened: one line for the final entry, not the add's
+                # intermediate member count.
+                messages.append(PRESET.add_message(name, entry, created))
+            else:
+                messages.append(PRESET.remove_message(name, entry, removed_whole))
+        else:
+            messages.append(PRESET.add_message(name, entry, created))
     except Refusal as refusal:
         prompt.note(str(refusal), title="Cannot edit preset")
         return
@@ -278,16 +293,18 @@ def _delete(prompt: Prompter, ctx: Context, entry: dict) -> None:
 
 
 def _install_review(prompt: Prompter, plan) -> str:
-    """One row per destination the plan will write, with the tick glyph."""
+    """One row per destination the plan will write: new, or replaced."""
     check = prompt.theme.glyph("check")
-    rows = [
-        f"{check} {name} → {common.tilde(plan.target / name)}" for name in plan.skills
-    ]
-    rows += [
-        f"{check} {name} → {common.tilde(destination)}"
-        for name, destination in plan.setting_dests.items()
-    ]
-    return "\n".join(rows) if rows else "nothing to copy"
+    alert = prompt.theme.glyph("alert")
+
+    def row(name: str, destination: Path) -> str:
+        if os.path.lexists(destination):
+            return f"{alert} {name} → {common.tilde(destination)} (replace)"
+        return f"{check} {name} → {common.tilde(destination)}"
+
+    rows = [row(name, plan.target / name) for name in plan.skills]
+    rows += [row(name, destination) for name, destination in plan.setting_dests.items()]
+    return "\n".join(rows)
 
 
 def _install(prompt: Prompter, ctx: Context, entry: dict) -> int:
@@ -404,4 +421,4 @@ def flow(prompt: Prompter, ctx: Context) -> int:
             continue  # Esc inside a step: back to the preset list
 
 
-__all__ = ["ACTIONS", "CREATE", "DEFAULT_TARGET", "flow"]
+__all__ = ["ACTIONS", "CREATE", "flow"]

@@ -199,6 +199,33 @@ def _window(index: int, count: int, rows: int | None) -> tuple[int, int]:
     return start, start + rows
 
 
+def _value_window(value: str, cursor: int, limit: int) -> tuple[int, int]:
+    """The [start, end) slice of value to show so the caret stays inside limit cells.
+
+    Half the window goes to the text before the caret, the rest is filled to
+    the right; a slice that starts late enough to scroll gets a leading
+    ellipsis outside this range (the caller adds it).
+    """
+    caret_extra = 1 if cursor >= len(value) else 0
+    half = max(0, (limit - caret_extra) // 2)
+    start = cursor
+    used = 0
+    while start > 0 and used + char_width(value[start - 1]) <= half:
+        start -= 1
+        used += char_width(value[start])
+    prefix = 1 if start > 0 else 0
+    budget = max(1, limit - prefix - caret_extra)
+    end = start
+    used = 0
+    while end < len(value) and used + char_width(value[end]) <= budget:
+        used += char_width(value[end])
+        end += 1
+    if cursor < len(value) and end <= cursor:
+        # The caret character is wider than what was left: keep it anyway.
+        start, end = cursor, cursor + 1
+    return start, end
+
+
 def _move(key, index: int, count: int) -> int | None:
     """The index a movement key selects, or None when the key does not move."""
     if key.name == "up" or (key.name == "text" and key.text == "k"):
@@ -212,14 +239,6 @@ def _move(key, index: int, count: int) -> int | None:
     return None
 
 
-def _submitted(theme: Theme, message: str) -> str:
-    return f"{theme.style('dim', theme.glyph('submitted'))}  {_clean(message)}"
-
-
-def _answer(theme: Theme, answer: str) -> str:
-    return f"{theme.glyph('bar')}  {theme.style('dim', _clean(answer))}"
-
-
 def _active(theme: Theme, message: str) -> str:
     return f"{theme.glyph('active')}  {_clean(message)}"
 
@@ -231,21 +250,34 @@ def _choice(theme: Theme, glyph: str, option: Option) -> str:
     return text
 
 
-def _settled(theme: Theme, message: str, answer: str) -> list[str]:
+def _settled(theme: Theme, message: str, answer: str, width: int | None = None) -> list[str]:
     """The collapsed log entry: dim question, dim answer, blank gutter.
 
-    An empty answer is omitted rather than drawn as an empty row, so the
-    entry still ends with exactly one bare bar.
+    The question and answer wrap at the width after the gutter, using the same
+    helper as :func:`summary`, so nothing is clipped away. An empty answer is
+    omitted rather than drawn as an empty row, so the entry still ends with
+    exactly one bare bar.
     """
-    rows = [_submitted(theme, message)]
+    gutter = f"{theme.glyph('bar')}  "
+    limit = None if width is None else max(1, width - display_width(gutter))
+
+    def entry(prefix: str, text: str, dim: bool) -> list[str]:
+        clean = _clean(text)
+        pieces = _wrap_display(clean, limit) if limit else [clean]
+        style = (lambda piece: theme.style("dim", piece)) if dim else (lambda piece: piece)
+        return [f"{prefix}{style(pieces[0])}"] + [
+            f"{gutter}{style(piece)}" for piece in pieces[1:]
+        ]
+
+    rows = entry(f"{theme.style('dim', theme.glyph('submitted'))}  ", message, False)
     if answer:
-        rows.append(_answer(theme, answer))
+        rows += entry(gutter, answer, True)
     rows.append(theme.glyph("bar"))
     return rows
 
 
 def _abandon(block: _Block, theme: Theme, message: str, reason: str) -> None:
-    block.finish(_settled(theme, message, reason))
+    block.finish(_settled(theme, message, reason, block.width))
 
 
 def intro(
@@ -376,7 +408,7 @@ def select(
         if key.name == "enter":
             option = options[index]
             answer = option.label + (f" {option.hint}" if option.hint else "")
-            block.finish(_settled(theme, message, answer))
+            block.finish(_settled(theme, message, answer, block.width))
             return index
         moved = _move(key, index, len(options))
         if moved is not None and moved != index:
@@ -459,7 +491,7 @@ def multiselect(
                 render()
                 continue
             labels = [options[position].label for position in sorted(chosen)]
-            block.finish(_settled(theme, message, ", ".join(labels) or "none"))
+            block.finish(_settled(theme, message, ", ".join(labels) or "none", block.width))
             return sorted(chosen)
         moved = _move(key, index, len(options))
         if moved is not None and moved != index:
@@ -486,9 +518,22 @@ def text(
     def body() -> str:
         if not value:
             return theme.style("dim", _clean(placeholder))
-        if cursor < len(value):
-            return value[:cursor] + theme.style("inverse", value[cursor]) + value[cursor + 1 :]
-        return value + theme.style("inverse", " ")
+        if width is None:
+            start, end = 0, len(value)
+        else:
+            gutter = f"{theme.glyph('bar')}  "
+            start, end = _value_window(value, cursor, max(1, width - display_width(gutter)))
+        if cursor < end:
+            shown = (
+                value[start:cursor]
+                + theme.style("inverse", value[cursor])
+                + value[cursor + 1:end]
+            )
+        else:
+            shown = value[start:end] + theme.style("inverse", " ")
+        if start > 0:
+            shown = theme.glyph("ellipsis") + shown
+        return shown
 
     def render() -> None:
         block.draw(
@@ -510,7 +555,7 @@ def text(
             raise Cancel()
         if key.name == "enter":
             answer = value or default
-            block.finish(_settled(theme, message, answer))
+            block.finish(_settled(theme, message, answer, block.width))
             return answer
         if key.name in ("text", "space"):
             value = value[:cursor] + key.text + value[cursor:]
@@ -559,7 +604,7 @@ def confirm(
         )
 
     def finish(answer: bool) -> bool:
-        block.finish(_settled(theme, message, "Yes" if answer else "No"))
+        block.finish(_settled(theme, message, "Yes" if answer else "No", block.width))
         return answer
 
     render()

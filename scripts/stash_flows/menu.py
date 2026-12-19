@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 import stash_common as common
-from stash_flows import library, presets, save, settings
+from stash_flows import library, presets, save, settings, setup, system
 from stash_prompt.prompter import Prompter
 from stash_prompt.widgets import Cancel, Interrupt
 
@@ -78,9 +78,9 @@ def default_entries() -> list[Entry]:
         Entry("Import settings", settings.flow),
         Entry("Browse/show/remove library items", library.flow),
         Entry("Create/edit/install a preset", presets.flow),
-        Entry("Set up agent roles for a project", placeholder("Set up agent roles for a project")),
-        Entry("Doctor", placeholder("Doctor")),
-        Entry("Update", placeholder("Update")),
+        Entry("Set up agent roles for a project", setup.flow),
+        Entry("Doctor", system.doctor_flow),
+        Entry("Update", system.update_flow),
         Entry("Quit", _quit),
     ]
 

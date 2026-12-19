@@ -189,11 +189,15 @@ class SelectTests(WidgetCase):
         self.assertEqual(len(self.drawn()), 5)
         self.assertIn("option-2", " ".join(self.drawn()))
 
-    def test_lines_are_clipped_to_the_injected_width(self):
+    def test_a_long_settled_answer_wraps_instead_of_clipping(self):
         options = ["a very long option label that cannot possibly fit"]
         self.select(Key("enter"), options=options, width=24)
         self.assert_lines_fit(24)
-        self.assertIn("…", self.output())
+        rows = [row for row in self.screen() if row]
+        self.assertEqual(rows[0], "◇  Pick one")
+        self.assertEqual(rows[-1], "│")
+        self.assertGreater(len(rows), 3)
+        self.assertEqual(rejoin([row[3:] for row in rows[1:-1]], options[0]), options[0])
 
     def test_scroll_indicators_are_clipped_to_the_injected_width(self):
         options = [f"option-{index}" for index in range(6)]
@@ -362,6 +366,17 @@ class TextTests(WidgetCase):
             self.text(default="a long default value", width=12)
         self.assert_lines_fit(12)
 
+    def test_an_empty_search_settles_as_all_models(self):
+        text(
+            FakeKeys(Key("enter")),
+            self.writer,
+            "Search models",
+            default="(all models)",
+            placeholder="words to filter; empty lists all",
+            theme=self.theme,
+        )
+        self.assertEqual(self.visible(), ["◇  Search models", "│  (all models)", "│"])
+
 
 class ConfirmTests(WidgetCase):
     def confirm(self, *keys, **kwargs):
@@ -393,6 +408,82 @@ class ConfirmTests(WidgetCase):
         with self.assertRaises(Stop):
             confirm(FakeKeys(), self.writer, "Save?", width=10)
         self.assert_lines_fit(10)
+
+
+class SettledWrappingTests(WidgetCase):
+    """A settled question or answer wraps instead of being clipped away."""
+
+    def assert_wrapped(self, rows, width, message, answer):
+        rows = [row for row in rows if row]
+        self.assertEqual(rows[0], f"◇  {message}")
+        self.assertEqual(rows[-1], "│")
+        for row in rows:
+            self.assertLessEqual(display_width(row), width, row)
+        content = [row[3:] for row in rows[1:-1]]
+        self.assertGreater(len(content), 1)
+        self.assertEqual(rejoin(content, answer), answer)
+
+    def test_a_long_select_answer_rejoins_at_80_and_40(self):
+        answer = (
+            "a very long option label that cannot possibly fit in one row, "
+            "even at eighty columns"
+        )
+        for width in (80, 40):
+            with self.subTest(width=width):
+                stream = io.StringIO()
+                select(
+                    FakeKeys(Key("enter")), Writer(stream), "Pick one", [answer],
+                    Theme(), width=width,
+                )
+                self.assert_wrapped(scrollback(stream.getvalue()), width, "Pick one", answer)
+
+    def test_a_long_text_answer_rejoins_at_80_and_40(self):
+        answer = (
+            "a long typed value with spaces and /slashes/that/keeps/going "
+            "and going and going"
+        )
+        for width in (80, 40):
+            with self.subTest(width=width):
+                stream = io.StringIO()
+                text(FakeKeys(Key("enter")), Writer(stream), "Name", default=answer, width=width)
+                self.assert_wrapped(scrollback(stream.getvalue()), width, "Name", answer)
+
+
+class TextWindowTests(WidgetCase):
+    """The active text row scrolls around the caret instead of clipping it off."""
+
+    VALUE = "".join(str(index % 10) for index in range(90))
+
+    def run_text(self, *keys, color=False):
+        with self.assertRaises(Stop):
+            text(
+                FakeKeys(*keys), self.writer, "Name", width=80, theme=Theme(color=color)
+            )
+
+    def body_rows(self):
+        return [line for line in self.screen() if line.startswith("│  ")]
+
+    def last_body_chunk(self):
+        chunks = [
+            chunk for chunk in self.output().split("\r\x1b[2K") if chunk.startswith("│  ")
+        ]
+        return chunks[-1]
+
+    def test_end_scrolls_the_value_and_keeps_the_caret_visible(self):
+        self.run_text(*typed(self.VALUE), Key("end"), color=True)
+        row = self.body_rows()[-1]
+        self.assertTrue(row.startswith("│  …"), row)
+        self.assertLessEqual(display_width(row), 80, row)
+        body = self.last_body_chunk()
+        self.assertIn("\x1b[7m", body)
+        self.assertGreater(body.index("\x1b[7m"), body.index("…"))
+        self.assertTrue(body.rstrip("\n").endswith("\x1b[7m \x1b[0m"), body)
+
+    def test_home_shows_the_start_of_the_value(self):
+        self.run_text(*typed(self.VALUE), Key("home"))
+        row = self.body_rows()[-1]
+        self.assertFalse(row.startswith("│  …"), row)
+        self.assertEqual(row, "│  " + self.VALUE[:77])
 
 
 class FakeClock:

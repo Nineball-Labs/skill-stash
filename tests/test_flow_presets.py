@@ -113,8 +113,31 @@ class PresetFlowTests(SandboxCase):
     def test_create_with_an_empty_library_says_so(self):
         prompt = FlowPrompter(selects=[0, Cancel()], texts=["frontend"])
         self.assertEqual(self.run_flow(prompt), 0)
-        self.assertIn(("Cannot edit preset", "nothing saved in the library yet"), prompt.notes)
+        self.assertIn(("Cannot create preset", "nothing saved in the library yet"), prompt.notes)
         self.assertFalse(self.lib.exists())
+
+    def test_create_with_an_existing_name_is_refused_and_asked_again(self):
+        self.stash_skill("alpha")
+        self.add_preset()
+        prompt = FlowPrompter(
+            selects=[1, Cancel()], texts=["front", "other"], multis=[[0]]
+        )
+        self.assertEqual(self.run_flow(prompt), 0)
+
+        self.assertIn(
+            (
+                "Cannot create preset",
+                "Refused: a preset named 'front' already exists; "
+                "pick it from the list and use Edit members.",
+            ),
+            prompt.notes,
+        )
+        self.assertEqual(
+            [question for question in prompt.questions if question[0] == "text"],
+            [("text", "Preset name"), ("text", "Preset name")],
+        )
+        names = sorted(preset["name"] for preset in self.catalog()["presets"])
+        self.assertEqual(names, ["front", "other"])
 
     def test_invalid_name_is_refused_and_asked_again(self):
         prompt = FlowPrompter(selects=[0, Cancel()], texts=["BAD NAME", "frontend"], multis=[[]])
@@ -191,6 +214,21 @@ class PresetFlowTests(SandboxCase):
             prompt.summaries, ["Removed preset front together with its install records"]
         )
 
+    def test_swapping_the_last_member_keeps_the_preset_and_summarizes_once(self):
+        self.stash_skill("alpha")
+        self.stash_skill("beta")
+        self.add_preset()
+        self.preset("install", "front", "--to", str(self.target), "--library-dir", str(self.lib))
+
+        prompt = FlowPrompter(selects=[0, EDIT_ACTION, Cancel()], multis=[[1]], confirms=[True])
+        self.assertEqual(self.run_flow(prompt), 0)
+
+        entry = self.catalog()["presets"][0]
+        self.assertEqual(entry["skills"], ["beta"])
+        self.assertTrue(entry["installs"], "the install records must survive the swap")
+        # One line for the final entry: not the add's intermediate 2-skills count.
+        self.assertEqual(prompt.summaries, ["Updated preset front: 1 skills, 0 settings"])
+
     def test_delete_preset_defaults_to_no(self):
         self.stash_skill("alpha")
         self.add_preset()
@@ -238,7 +276,8 @@ class PresetFlowTests(SandboxCase):
         )
         review = [message for title, message in prompt.notes if title == "Install this preset?"][0]
         self.assertIn(f"✔ alpha → {common.tilde(flow_target / 'alpha')}", review)
-        self.assertIn("✔ claude-global → ~/.claude/settings.json", review)
+        # The settings file is already live: the review marks it as replaced.
+        self.assertIn("▲ claude-global → ~/.claude/settings.json (replace)", review)
 
     def test_declining_at_the_install_review_writes_nothing(self):
         self.stash_skill("alpha")
@@ -292,6 +331,61 @@ class PresetFlowTests(SandboxCase):
             [False, False],
         )
         self.assertIn(f"Installed 1 skills into {self.target}", prompt.summaries)
+
+    def test_forced_install_matches_the_cli(self):
+        self.stash_skill("alpha")
+        self.add_preset()
+        cli_lib = self.tmp / "cli-lib"
+        shutil.copytree(self.lib, cli_lib)
+        flow_target = self.tmp / "flow-target"
+        cli_target = self.tmp / "cli-target"
+        for target in (flow_target, cli_target):
+            (target / "alpha").mkdir(parents=True)
+            (target / "alpha" / "SKILL.md").write_text("old\n")
+
+        prompt = FlowPrompter(
+            selects=[0, INSTALL_ACTION, Cancel()],
+            texts=[str(flow_target)],
+            confirms=[True, True],  # replace the conflict, then install
+        )
+        self.assertEqual(self.run_flow(prompt), 0)
+        run = self.preset(
+            "install", "front", "--to", str(cli_target), "--force", "--library-dir", str(cli_lib)
+        )
+        self.assertEqual(run.code, 0, run.err)
+
+        self.assertEqual(tree(flow_target), tree(cli_target))
+        self.assertEqual(
+            normalized(self.catalog(self.lib), flow_target),
+            normalized(self.catalog(cli_lib), cli_target),
+        )
+        self.assertEqual(
+            [line.replace(str(flow_target), "<target>") for line in prompt.summaries],
+            [line.replace(str(cli_target), "<target>") for line in run.out.splitlines()],
+        )
+        review = [message for title, message in prompt.notes if title == "Install this preset?"][0]
+        self.assertIn(
+            f"▲ alpha → {common.tilde(flow_target / 'alpha')} (replace)", review
+        )
+
+    def test_settings_only_install_matches_the_cli(self):
+        self.save_settings()
+        self.add_preset(name="env", skills=(), settings=["claude-global"])
+        cli_lib = self.tmp / "cli-lib"
+        shutil.copytree(self.lib, cli_lib)
+        target = self.tmp / "target"
+
+        prompt = FlowPrompter(selects=[0, INSTALL_ACTION, Cancel()], texts=[str(target)],
+                              confirms=[True])
+        self.assertEqual(self.run_flow(prompt), 0)
+        run = self.preset("install", "env", "--to", str(target), "--library-dir", str(cli_lib))
+        self.assertEqual(run.code, 0, run.err)
+
+        self.assertEqual(self.catalog(self.lib), self.catalog(cli_lib))
+        self.assertEqual(prompt.summaries, run.out.splitlines())
+        review = [message for title, message in prompt.notes if title == "Install this preset?"][0]
+        # The settings file is already live: the review marks it as replaced.
+        self.assertIn("▲ claude-global → ~/.claude/settings.json (replace)", review)
 
     def test_install_missing_member_shows_the_cli_refusal_and_writes_nothing(self):
         self.stash_skill("alpha")

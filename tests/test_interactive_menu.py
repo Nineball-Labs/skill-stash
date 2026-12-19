@@ -8,7 +8,7 @@ from helpers import add_scripts_path
 
 add_scripts_path()
 
-from stash_flows import library, presets, save, settings  # noqa: E402
+from stash_flows import library, presets, save, settings, setup, system  # noqa: E402
 from stash_flows.menu import (  # noqa: E402
     Context,
     Entry,
@@ -89,19 +89,8 @@ class RegistryTests(unittest.TestCase):
     def test_placeholders_note_that_they_are_not_available_yet(self):
         prompt = FakePrompter()
         ctx = Context(library=Path("/tmp/library"))
-        landed = (
-            "Quit",
-            "Save a skill",
-            "Import settings",
-            "Browse/show/remove library items",
-            "Create/edit/install a preset",
-        )
-        for entry in default_entries():
-            if entry.label in landed:
-                continue
-            with self.subTest(entry=entry.label):
-                self.assertEqual(entry.flow(prompt, ctx), 0)
-                self.assertEqual(prompt.notes[-1], (entry.label, "not available yet"))
+        placeholder("Not built yet")(prompt, ctx)
+        self.assertEqual(prompt.notes[-1], ("Not built yet", "not available yet"))
 
     def test_landed_flows_are_registered(self):
         flows = {entry.label: entry.flow for entry in default_entries()}
@@ -109,6 +98,9 @@ class RegistryTests(unittest.TestCase):
         self.assertIs(flows["Import settings"], settings.flow)
         self.assertIs(flows["Browse/show/remove library items"], library.flow)
         self.assertIs(flows["Create/edit/install a preset"], presets.flow)
+        self.assertIs(flows["Set up agent roles for a project"], setup.flow)
+        self.assertIs(flows["Doctor"], system.doctor_flow)
+        self.assertIs(flows["Update"], system.update_flow)
 
     def test_placeholder_returns_a_fresh_flow(self):
         first, second = placeholder("Save a skill"), placeholder("Save a skill")
