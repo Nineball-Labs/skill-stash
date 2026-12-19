@@ -1,4 +1,4 @@
-"""Load the hyphenated CLI scripts as modules, so the TUI can call them in-process.
+"""Load the hyphenated CLI scripts as modules, so interactive flows can call them in-process.
 
 Each script is loaded once under a stable name and cached in sys.modules; the
 scripts directory is put on sys.path once so every script shares the same
@@ -12,7 +12,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parents[1]
+SCRIPTS = Path(__file__).resolve().parent
 
 MODULES = {
     "stash_cli_save_skill": "save-skill.py",

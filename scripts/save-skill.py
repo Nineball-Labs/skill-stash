@@ -21,7 +21,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
-from stash_tui.results import Line, Outcome, Refusal  # noqa: E402
+from stash_results import Line, Outcome, Refusal  # noqa: E402
 
 EXCLUDED = {".git", "backups", "cache", "node_modules", "sessions", "telemetry"}
 EXCLUDED_NAME = re.compile(
@@ -207,8 +207,8 @@ def plan_save(
     """Check the destination and catalog and gather the files; Refusal on trouble."""
     name = common.sanitize_name(source.name) if name is None else name
     if not name or not common.SAFE_NAME.fullmatch(name):
-        # The CLI validates its derived name first, but the TUI calls this
-        # directly: never let a name escape skills/. Keep the CLI's wording.
+        # The CLI validates its derived name first, but the interactive flows
+        # call this directly: never let a name escape skills/. Keep the CLI's wording.
         raise Refusal("Refused", "could not derive a safe skill name from the directory")
     skills_dir = library / "skills"
     destination = skills_dir / name

@@ -18,7 +18,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
-from stash_tui.results import Line, Outcome  # noqa: E402
+from stash_results import Line, Outcome  # noqa: E402
 
 
 class ImportItem:

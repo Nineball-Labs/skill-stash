@@ -34,7 +34,7 @@ LEVELS = ("ok", "info", "warn", "error")
 class Report:
     def __init__(self) -> None:
         self.lines: dict[str, list[str]] = {level: [] for level in LEVELS}
-        # Parallel to lines: what each message is about, for the TUI to act on.
+        # Parallel to lines: what each message is about, so callers can act on it.
         self.refs: dict[str, list[dict | None]] = {level: [] for level in LEVELS}
 
     def add(self, level: str, message: str, ref: dict | None = None) -> None:

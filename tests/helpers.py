@@ -8,9 +8,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 PROJECT = Path(__file__).resolve().parents[1]
+SCRIPTS = PROJECT / "scripts"
 SAVE_SKILL = PROJECT / "scripts" / "save-skill.py"
 IMPORT_SETTINGS = PROJECT / "scripts" / "import-settings.py"
 PRESET = PROJECT / "scripts" / "preset.py"
@@ -100,3 +103,22 @@ class SandboxCase(unittest.TestCase):
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text(body)
         return skill
+
+
+def add_scripts_path() -> None:
+    """Make the scripts directory importable (stash_bridge, stash_results, stash_common)."""
+    sys.dont_write_bytecode = True
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+
+
+@contextmanager
+def in_sandbox(case):
+    """Make in-process code see the same HOME, XDG and cwd as the CLI."""
+    previous = os.getcwd()
+    os.chdir(case.cwd)
+    try:
+        with mock.patch.dict(os.environ, case.env(), clear=True):
+            yield
+    finally:
+        os.chdir(previous)

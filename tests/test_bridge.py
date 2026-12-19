@@ -3,12 +3,11 @@
 import sys
 import unittest
 
-from helpers import PROJECT, snapshot_tree
-from tui_helpers import SCRIPTS, add_scripts_path
+from helpers import PROJECT, SCRIPTS, add_scripts_path, snapshot_tree
 
 add_scripts_path()
 
-from stash_tui import bridge  # noqa: E402
+import stash_bridge as bridge  # noqa: E402
 
 
 class BridgeTests(unittest.TestCase):

@@ -2,9 +2,9 @@
 
 Each refusal scenario runs the real command in the sandbox and the extracted
 function in this process (with HOME, XDG and the cwd patched to match), then
-checks that the message the TUI would show appears verbatim in the CLI output
-and that neither side wrote anything. The last class calls every extracted
-function directly.
+checks that the message the extracted function reports appears verbatim in the
+CLI output and that neither side wrote anything. The last class calls every
+extracted function directly.
 """
 
 from __future__ import annotations
@@ -14,13 +14,12 @@ import sys
 import unittest
 
 from helpers import SETUP as SETUP_PATH
-from helpers import SandboxCase, snapshot_tree
-from tui_helpers import add_scripts_path, in_sandbox
+from helpers import SandboxCase, add_scripts_path, in_sandbox, snapshot_tree
 
 add_scripts_path()
 
-from stash_tui import bridge  # noqa: E402
-from stash_tui.results import Line, Refusal  # noqa: E402
+import stash_bridge as bridge  # noqa: E402
+from stash_results import Line, Refusal  # noqa: E402
 
 LIBRARY = bridge.load("stash_cli_library")
 SAVE = bridge.load("stash_cli_save_skill")

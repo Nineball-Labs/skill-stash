@@ -22,7 +22,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
-from stash_tui.results import Line, Outcome, Refusal  # noqa: E402
+from stash_results import Line, Outcome, Refusal  # noqa: E402
 
 KINDS = ("skill", "setting")
 CATALOG_KEYS = {"skill": "skills", "setting": "assets"}

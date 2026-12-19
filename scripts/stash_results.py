@@ -1,4 +1,4 @@
-"""Small result types shared by the CLI scripts and the Workbench TUI."""
+"""Small result types shared by the CLI scripts and the interactive flows."""
 
 from __future__ import annotations
 

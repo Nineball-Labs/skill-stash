@@ -23,7 +23,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
-from stash_tui.results import Line, Refusal  # noqa: E402
+from stash_results import Line, Refusal  # noqa: E402
 
 
 def find_preset(catalog: dict, name: str) -> dict | None:
@@ -83,13 +83,13 @@ EMPTY_PRESETS = "No presets yet. Create one with: stash-skill preset add NAME SK
 
 
 def add_message(name: str, entry: dict, created: bool) -> str:
-    """The line `preset add` prints on success, shared with the TUI."""
+    """The line `preset add` prints on success, shared with the interactive flows."""
     verb = "Created" if created else "Updated"
     return f"{verb} preset {name}: {len(entry['skills'])} skills, {len(entry['settings'])} settings"
 
 
 def remove_message(name: str, entry: dict, removed_whole: bool) -> str:
-    """The line `preset remove` prints on success, shared with the TUI."""
+    """The line `preset remove` prints on success, shared with the interactive flows."""
     if removed_whole:
         return f"Removed preset {name} together with its install records"
     return (

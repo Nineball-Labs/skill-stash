@@ -27,7 +27,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
-from stash_tui.results import Line  # noqa: E402
+from stash_results import Line  # noqa: E402
 
 CHECK_INTERVAL = 24 * 60 * 60
 FAILURE_INTERVAL = 60 * 60
