@@ -134,16 +134,49 @@ def _options(options) -> list[Option]:
     return [option if isinstance(option, Option) else Option(str(option)) for option in options]
 
 
+def _closed_gutter(theme: Theme, rows: list[str]) -> list[str]:
+    """Gutter output ends with exactly one bare bar row (the rule, in one place)."""
+    bar = theme.glyph("bar")
+    if rows and rows[-1] != bar:
+        return [*rows, bar]
+    return rows
+
+
+def _break_at(row: list[str]) -> tuple[int, int] | None:
+    """Where to split an overflowing row: at the last ``/`` or space.
+
+    Returns ``(end, start)``: the row keeps ``row[:end]`` and the next row
+    starts at ``row[start:]``. A ``/`` stays at the end of its row; a space is
+    consumed by the break. None means a hard break at the row's end.
+    """
+    for index in range(len(row) - 1, 0, -1):
+        if row[index] == "/":
+            return index + 1, index + 1
+        if row[index] == " ":
+            return index, index + 1
+    return None
+
+
 def _wrap_display(text: str, limit: int) -> list[str]:
-    """Hard-wrap text at limit display cells; never drops a character."""
+    """Wrap at limit display cells, preferring ``/`` and spaces.
+
+    Every character is kept except a space that a break lands on.
+    """
     rows: list[str] = []
     current: list[str] = []
     used = 0
     for char in text:
         cells = char_width(char)
         if current and used + cells > limit:
-            rows.append("".join(current))
-            current, used = [], 0
+            split = _break_at(current)
+            if split is None:
+                rows.append("".join(current))
+                current, used = [], 0
+            else:
+                end, start = split
+                rows.append("".join(current[:end]))
+                current = current[start:]
+                used = sum(char_width(item) for item in current)
         current.append(char)
         used += cells
     rows.append("".join(current))
@@ -242,7 +275,8 @@ def _note_box(theme: Theme, title: str, lines: list[str], width: int | None) -> 
     suffix = f" {bar}"
     chrome = display_width(prefix) + display_width(suffix)
     natural = max([display_width(line) for line in lines] + [display_width(title) + 1, 1])
-    inner = natural if width is None else max(1, width - chrome)
+    # As wide as the content needs, but never wider than the terminal.
+    inner = natural if width is None else min(natural, max(1, width - chrome))
     wrapped: list[str] = []
     for line in lines:
         wrapped.extend(_wrap_display(line, inner))
@@ -285,7 +319,7 @@ def note(
             rows = rows[1:]
     else:
         rows = [f"{theme.glyph('bar')}  {line}" for line in lines]
-    for row in rows:
+    for row in _closed_gutter(theme, rows):
         writer.line(clip(row, width, theme.glyph("ellipsis")))
 
 
@@ -621,17 +655,20 @@ def summary(
 ) -> None:
     """Write summary lines in the gutter, hard-wrapped at the width.
 
-    Wrapping never drops characters: a long saved path continues on the next
-    gutter row instead of being clipped away.
+    Wrapping keeps every character except a space a break lands on: a long
+    saved path continues on the next gutter row instead of being clipped away.
+    Like every gutter primitive, the output ends with one bare bar row.
     """
     theme = _theme(theme)
     prefix = f"{theme.glyph('bar')}  "
     limit = None if width is None else width - display_width(prefix)
+    rows: list[str] = []
     for line in lines:
         text = _clean(line)
-        rows = _wrap_display(text, limit) if limit and limit > 0 else [text]
-        for row in rows:
-            writer.line(f"{prefix}{row}")
+        wrapped = _wrap_display(text, limit) if limit and limit > 0 else [text]
+        rows.extend(f"{prefix}{row}" for row in wrapped)
+    for row in _closed_gutter(theme, rows):
+        writer.line(row)
 
 
 __all__ = [

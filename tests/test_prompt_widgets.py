@@ -68,6 +68,19 @@ def scrollback(output: str) -> list[str]:
     return ["".join(line) for line in lines]
 
 
+def rejoin(rows: list[str], original: str) -> str:
+    """Put wrapped rows back together, restoring the space each break consumed."""
+    out: list[str] = []
+    position = 0
+    for row in rows:
+        out.append(row)
+        position += len(row)
+        if original[position : position + 1] == " ":
+            out.append(" ")
+            position += 1
+    return "".join(out)
+
+
 class Stop(Exception):
     """Ends a widget early so its last active frame can be inspected."""
 
@@ -442,19 +455,29 @@ class ChromeTests(WidgetCase):
                 "│  lines  │",
                 blank,
                 "├─────────╯",
+                "│",
             ],
         )
 
     def test_note_without_a_title_stays_a_plain_gutter(self):
         note(self.writer, "two\nlines", theme=self.theme)
-        self.assertEqual(self.visible(), ["│  two", "│  lines"])
+        self.assertEqual(self.visible(), ["│  two", "│  lines", "│"])
 
     def test_note_box_pads_to_the_widest_line(self):
         note(self.writer, "a\nlonger", title="T", theme=self.theme)
         blank = "│" + " " * 9 + "│"
         self.assertEqual(
             self.visible(),
-            ["│", "◇  T ─────╮", blank, "│  a      │", "│  longer │", blank, "├─────────╯"],
+            ["│", "◇  T ─────╮", blank, "│  a      │", "│  longer │", blank, "├─────────╯", "│"],
+        )
+
+    def test_a_short_note_stays_narrow_at_a_wide_terminal(self):
+        # The width is a ceiling, not a target: a short note keeps its own size.
+        note(self.writer, "two\nlines", title="Title", theme=self.theme, width=80)
+        blank = "│" + " " * 9 + "│"
+        self.assertEqual(
+            self.visible(),
+            ["│", "◇  Title ─╮", blank, "│  two    │", "│  lines  │", blank, "├─────────╯", "│"],
         )
 
     def test_note_strips_control_characters_from_title_and_message(self):
@@ -470,6 +493,7 @@ class ChromeTests(WidgetCase):
                 "│  lines  │",
                 blank,
                 "├─────────╯",
+                "│",
             ],
         )
 
@@ -487,15 +511,18 @@ class ChromeTests(WidgetCase):
         self.assertEqual(rows[4], "│  x    │")
         self.assertEqual(rows[5], "│" + " " * 7 + "│")
         self.assertEqual(rows[6], "├───────╯")
+        self.assertEqual(rows[7], "│")  # the note closes the gutter
         self.assertEqual(rows[-2], "└  c d")
-        self.assertEqual(len(rows), 9)  # 8 rows plus the trailing empty line
+        self.assertEqual(len(rows), 10)  # 9 rows plus the trailing empty line
 
     def test_a_settled_prompt_and_a_note_share_one_bare_gutter_row(self):
         select(FakeKeys(Key("enter")), self.writer, "Pick one", ["alpha"], self.theme)
         note(self.writer, "body", title="Title", theme=self.theme)
         visible = self.visible()
-        self.assertEqual(visible.count("│"), 1)
-        self.assertIn("◇  Title ─╮", visible)
+        self.assertEqual(visible[:3], ["◇  Pick one", "│  alpha", "│"])
+        self.assertEqual(visible[3], "◇  Title ─╮")  # no second bar before the box
+        self.assertEqual(visible[-1], "│")  # the note closes the gutter itself
+        self.assertEqual(visible.count("│"), 2)
 
     def test_a_long_note_wraps_inside_the_box_at_the_width(self):
         refused = (
@@ -511,7 +538,8 @@ class ChromeTests(WidgetCase):
                 rows = [row for row in scrollback(stream.getvalue()) if row]
                 self.assertEqual(rows[0], "│")
                 self.assertIn("╮", rows[1])
-                self.assertTrue(rows[-1].endswith("╯"), rows[-1])
+                self.assertEqual(rows[-1], "│")
+                self.assertTrue(rows[-2].endswith("╯"), rows[-2])
                 for row in rows:
                     self.assertLessEqual(display_width(row), width, row)
                 content = [
@@ -519,29 +547,89 @@ class ChromeTests(WidgetCase):
                     for row in rows
                     if row.startswith("│  ") and row.endswith(" │")
                 ]
-                self.assertEqual("".join(content), refused)
+                self.assertEqual(rejoin(content, refused), refused)
 
     def test_note_ascii_falls_back_through_the_glyph_table(self):
         note(self.writer, "body", title="Title", theme=Theme(encoding="ascii"))
         self.output().encode("ascii")
         blank = "|" + " " * 9 + "|"
         self.assertEqual(
-            self.visible(), ["|", "o  Title -+", blank, "|  body   |", blank, "+---------+"]
+            self.visible(), ["|", "o  Title -+", blank, "|  body   |", blank, "+---------+", "|"]
         )
 
     def test_summary_renders_the_given_lines_in_the_gutter(self):
         summary(self.writer, ["Saved demo", "Installed 2 files"], self.theme)
-        self.assertEqual(self.visible(), ["│  Saved demo", "│  Installed 2 files"])
+        self.assertEqual(
+            self.visible(), ["│  Saved demo", "│  Installed 2 files", "│"]
+        )
 
     def test_summary_wraps_without_dropping_text(self):
         line = "Saved demo-skill to " + "/very/long/path" * 5 + "/SKILL.md"
         summary(self.writer, [line], self.theme, width=40)
         rows = [row for row in self.screen() if row]
-        self.assertGreater(len(rows), 1)
-        self.assertEqual("".join(row[3:] for row in rows), line)
-        for row in rows:
+        self.assertEqual(rows[-1], "│")
+        content = rows[:-1]
+        self.assertGreater(len(content), 1)
+        self.assertEqual("".join(row[3:] for row in content), line)
+        for row in content:
             self.assertLessEqual(display_width(row), 40, row)
             self.assertTrue(row.startswith("│  "), row)
+
+    def test_summary_breaks_a_long_path_at_a_separator(self):
+        line = "Saved to /home/someone/" + "/".join(["a-long-directory"] * 6) + "/SKILL.md"
+        summary(self.writer, [line], self.theme, width=40)
+        rows = [row for row in self.screen() if row]
+        self.assertEqual(rows[-1], "│")
+        content = rows[:-1]
+        self.assertGreater(len(content), 1)
+        self.assertEqual("".join(row[3:] for row in content), line)
+        for row in content:
+            self.assertLessEqual(display_width(row), 40, row)
+        # Every row but the last ended right after a "/", not mid-segment.
+        for row in content[:-1]:
+            self.assertTrue(row.endswith("/"), row)
+
+    def test_summary_consumes_the_space_at_a_break(self):
+        summary(self.writer, ["aaaa bbbb cccc"], self.theme, width=9)  # 6 content cells
+        rows = [row for row in self.screen() if row]
+        self.assertEqual(rows[-1], "│")
+        content = [row[3:] for row in rows[:-1]]
+        self.assertEqual(content, ["aaaa", "bbbb", "cccc"])
+        self.assertEqual(" ".join(content), "aaaa bbbb cccc")
+
+    def test_summary_hard_breaks_a_run_without_separators(self):
+        line = "x" * 100
+        summary(self.writer, [line], self.theme, width=20)
+        rows = [row for row in self.screen() if row]
+        self.assertEqual(rows[-1], "│")
+        content = rows[:-1]
+        self.assertEqual("".join(row[3:] for row in content), line)
+        for row in content:
+            self.assertLessEqual(display_width(row), 20, row)
+
+    def test_exactly_one_bar_closes_gutter_output(self):
+        cases = {
+            "summary": lambda writer: summary(writer, ["Saved alpha"], self.theme, width=80),
+            "boxed note": lambda writer: note(
+                writer, "body", title="Title", theme=self.theme, width=80
+            ),
+            "plain note": lambda writer: note(writer, "body", theme=self.theme, width=80),
+        }
+        for label, write_gutter in cases.items():
+            with self.subTest(label):
+                stream = io.StringIO()
+                writer = Writer(stream)
+                write_gutter(writer)
+                select(FakeKeys(Key("enter")), writer, "Pick one", ["alpha"], self.theme, width=80)
+                rows = [row for row in scrollback(stream.getvalue()) if row]
+                prompt_row = rows.index("◇  Pick one")
+                trailing = 0
+                for row in reversed(rows[:prompt_row]):
+                    if row != "│":
+                        break
+                    trailing += 1
+                self.assertEqual(trailing, 1, rows)
+                self.assertEqual(rows[-1], "│")  # the settled prompt keeps its own bar
 
 
 class EncodingAndColorTests(WidgetCase):

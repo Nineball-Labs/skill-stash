@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 import stash_common as common
-from stash_flows import save, settings
+from stash_flows import library, save, settings
 from stash_prompt.prompter import Prompter
 from stash_prompt.widgets import Cancel, Interrupt
 
@@ -76,7 +76,7 @@ def default_entries() -> list[Entry]:
     return [
         Entry("Save a skill", save.flow),
         Entry("Import settings", settings.flow),
-        Entry("Browse/show/remove library items", placeholder("Browse/show/remove library items")),
+        Entry("Browse/show/remove library items", library.flow),
         Entry("Create/edit/install a preset", placeholder("Create/edit/install a preset")),
         Entry("Set up agent roles for a project", placeholder("Set up agent roles for a project")),
         Entry("Doctor", placeholder("Doctor")),
@@ -118,11 +118,15 @@ def run_menu(prompt: Prompter, ctx: Context, entries: list[Entry] | None = None)
         except (Interrupt, KeyboardInterrupt):
             prompt.writer.line("Cancelled")
             return 130
-        # One blank line between the flow's output and the menu, unless the
-        # flow already ended on a gutter line: no doubled ``│`` rows.
+        # One gutter row between the flow's output and the menu: gutter
+        # primitives already end with one, plain output gets one, and a bare
+        # bar needs nothing after it.
+        bar = prompt.theme.glyph("bar")
         last = getattr(prompt.writer, "last_line", None)
-        if last is None or not last.endswith(prompt.theme.glyph("bar")):
+        if last is None:
             prompt.writer.line()
+        elif last != bar:
+            prompt.writer.line(bar)
 
 
 __all__ = [

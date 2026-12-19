@@ -8,7 +8,7 @@ from helpers import add_scripts_path
 
 add_scripts_path()
 
-from stash_flows import save, settings  # noqa: E402
+from stash_flows import library, save, settings  # noqa: E402
 from stash_flows.menu import (  # noqa: E402
     Context,
     Entry,
@@ -89,7 +89,7 @@ class RegistryTests(unittest.TestCase):
     def test_placeholders_note_that_they_are_not_available_yet(self):
         prompt = FakePrompter()
         ctx = Context(library=Path("/tmp/library"))
-        landed = ("Quit", "Save a skill", "Import settings")
+        landed = ("Quit", "Save a skill", "Import settings", "Browse/show/remove library items")
         for entry in default_entries():
             if entry.label in landed:
                 continue
@@ -101,6 +101,7 @@ class RegistryTests(unittest.TestCase):
         flows = {entry.label: entry.flow for entry in default_entries()}
         self.assertIs(flows["Save a skill"], save.flow)
         self.assertIs(flows["Import settings"], settings.flow)
+        self.assertIs(flows["Browse/show/remove library items"], library.flow)
 
     def test_placeholder_returns_a_fresh_flow(self):
         first, second = placeholder("Save a skill"), placeholder("Save a skill")
@@ -139,6 +140,27 @@ class MenuLoopTests(unittest.TestCase):
         self.assertEqual(run_menu(prompt, self.ctx, self.entries), 0)
         # The flow's own gutter line separates its output from the menu.
         self.assertEqual(prompt.lines, ["│"])
+
+    def test_a_gutter_break_separates_gutter_output_from_the_menu(self):
+        def flow(prompt, ctx):
+            prompt.writer.line("│  Removed skill 'alpha' from the library.")
+            return 0
+
+        self.entries[0].flow = flow
+        prompt = FakePrompter(0, self.quit)
+        self.assertEqual(run_menu(prompt, self.ctx, self.entries), 0)
+        # Gutter content gets a bare bar row, not a blank one.
+        self.assertEqual(prompt.lines, ["│  Removed skill 'alpha' from the library.", "│"])
+
+    def test_plain_output_gets_a_bar(self):
+        def flow(prompt, ctx):
+            prompt.writer.line("Saved alpha")
+            return 0
+
+        self.entries[0].flow = flow
+        prompt = FakePrompter(0, self.quit)
+        self.assertEqual(run_menu(prompt, self.ctx, self.entries), 0)
+        self.assertEqual(prompt.lines, ["Saved alpha", "│"])
 
     def test_quit_exits_zero(self):
         prompt = FakePrompter(self.quit)
@@ -210,6 +232,26 @@ class RealWidgetTests(unittest.TestCase):
         self.assertIn("● Alpha", stream.getvalue())
         self.assertIn("● Beta", stream.getvalue())
         self.assertIn("Cancelled", stream.getvalue())
+
+    def test_exactly_one_bar_between_a_flow_note_and_the_menu(self):
+        def note_flow(prompt, ctx):
+            prompt.note("body", title="Title")
+            return 0
+
+        entries = default_entries()
+        entries[0].flow = note_flow
+        stream = io.StringIO()
+        prompt = Prompter(
+            FakeKeys(Key("enter"), Key("escape")),
+            Writer(stream),
+            Theme(),
+            width=80,
+            height=24,
+        )
+        self.assertEqual(run_menu(prompt, Context(library=Path("/tmp/library")), entries), 0)
+        # Between the note's box and the next menu prompt: the note's own bar only.
+        before_menu = stream.getvalue().split("╯", 1)[1].split("◆", 1)[0]
+        self.assertEqual(before_menu.count("│\n"), 1, before_menu)
 
 
 if __name__ == "__main__":

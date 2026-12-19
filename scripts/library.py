@@ -27,6 +27,7 @@ from stash_results import Line, Outcome, Refusal  # noqa: E402
 KINDS = ("skill", "setting")
 CATALOG_KEYS = {"skill": "skills", "setting": "assets"}
 PRESET_KEYS = {"skill": "skills", "setting": "settings"}
+EMPTY_LIBRARY = "No saved skills or settings yet. Save one with: stash-skill PATH"
 
 
 class Refused(Refusal):
@@ -120,7 +121,7 @@ def cmd_list(args: argparse.Namespace, library: Path, catalog: dict) -> int:
         print(json.dumps(data, indent=2, sort_keys=True))
         return 0
     if not catalog["skills"] and not catalog["assets"]:
-        print("No saved skills or settings yet. Save one with: stash-skill PATH")
+        print(EMPTY_LIBRARY)
         return 0
     shown = 0
     for kind, label in (("skill", "Skills"), ("setting", "Settings")):

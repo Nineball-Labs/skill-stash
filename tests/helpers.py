@@ -158,6 +158,7 @@ class FlowPrompter:
         self.selects = list(selects)
         self.questions: list[tuple] = []
         self.menus: list[list[tuple[str, str]]] = []
+        self.selects_shown: list[list] = []
         self.notes: list[tuple[str | None, str]] = []
         self.summaries: list[str] = []
         self.spinners: list[tuple[str, FakeSpinner]] = []
@@ -174,7 +175,11 @@ class FlowPrompter:
 
     def select(self, message, options, default=0, height=None):
         self.questions.append(("select", message))
-        return self.selects.pop(0)
+        self.selects_shown.append(list(options))
+        answer = self.selects.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer  # a queued Cancel/Interrupt ends the flow like Esc/Ctrl-C
+        return answer
 
     def confirm(self, message, default=False):
         self.questions.append(("confirm", message, default))
