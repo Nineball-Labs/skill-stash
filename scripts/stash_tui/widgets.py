@@ -421,6 +421,103 @@ class ListEditor:
         return lines
 
 
+@dataclass
+class Choice:
+    """One MultiSelect line: a label, an optional ref, and a checkbox."""
+
+    label: str
+    ref: object = None
+    selectable: bool = True
+    checked: bool = False
+
+
+class MultiSelect:
+    """A scrolling checklist: j/k move, space toggles, headers are skipped."""
+
+    def __init__(self, choices=None, limit: int = 6) -> None:
+        self.choices: list[Choice] = list(choices or ())
+        self.index = 0
+        self.limit = limit
+        self._ensure_selection()
+
+    def _ensure_selection(self) -> None:
+        if not self.choices or self.choices[self.index].selectable:
+            return
+        for index in range(self.index + 1, len(self.choices)):
+            if self.choices[index].selectable:
+                self.index = index
+                return
+        for index in range(self.index - 1, -1, -1):
+            if self.choices[index].selectable:
+                self.index = index
+                return
+
+    def move(self, delta: int) -> None:
+        """Move by delta selectable choices, stopping at the ends."""
+        step = 1 if delta > 0 else -1
+        index = self.index
+        for _ in range(abs(delta)):
+            candidate = index + step
+            while 0 <= candidate < len(self.choices) and not self.choices[candidate].selectable:
+                candidate += step
+            if not 0 <= candidate < len(self.choices):
+                break
+            index = candidate
+        self.index = index
+
+    def toggle(self) -> bool:
+        """Flip the choice under the cursor; return whether anything changed."""
+        if not self.choices or not self.choices[self.index].selectable:
+            return False
+        self.choices[self.index].checked = not self.choices[self.index].checked
+        return True
+
+    def handle(self, key) -> bool:
+        """Apply one key; return whether the checked set changed."""
+        if key in ("j", curses.KEY_DOWN):
+            self.move(1)
+        elif key in ("k", curses.KEY_UP):
+            self.move(-1)
+        elif key in (" ", "x", "X"):
+            return self.toggle()
+        return False
+
+    def checked_refs(self) -> list:
+        return [choice.ref for choice in self.choices if choice.checked]
+
+    def set_checked(self, refs) -> None:
+        wanted = list(refs)
+        for choice in self.choices:
+            choice.checked = choice.selectable and choice.ref in wanted
+
+    def window(self) -> tuple[int, int]:
+        """The slice shown around the selection (the list may be long)."""
+        if len(self.choices) <= self.limit:
+            return 0, len(self.choices)
+        start = max(0, min(self.index - self.limit // 2, len(self.choices) - self.limit))
+        return start, start + self.limit
+
+    def lines(self, focused: bool = False) -> list[tuple[str, str | None]]:
+        if not self.choices:
+            return [(" (nothing to choose from)", "info")]
+        start, end = self.window()
+        lines: list[tuple[str, str | None]] = []
+        if start:
+            lines.append((f" … {start} above", "info"))
+        for index in range(start, end):
+            choice = self.choices[index]
+            if not choice.selectable:
+                lines.append((f" {choice.label}", "accent"))
+                continue
+            chosen = focused and index == self.index
+            mark = ">" if chosen else " "
+            box = "x" if choice.checked else " "
+            lines.append((f" {mark} [{box}] {choice.label}", SELECTED if chosen else None))
+        if end < len(self.choices):
+            lines.append((f" … {len(self.choices) - end} below", "info"))
+        return lines
+
+
 class PreviewPane:
     """The dynamic block under a form: refusals, counts and per-file statuses."""
 
@@ -433,6 +530,39 @@ class PreviewPane:
     def wrapped(self, width: int) -> list[tuple[str, str | None]]:
         wrapped: list[tuple[str, str | None]] = []
         for text, style in self.lines:
+            wrapped.extend((part, style) for part in wrap_lines([text], width) or [""])
+        return wrapped
+
+    def render(self, canvas, rect) -> int:
+        """Draw what fits; return how many rows were used."""
+        used = 0
+        for text, style in self.wrapped(rect.width):
+            if used >= rect.height:
+                break
+            canvas.addstr(rect.y + used, rect.x, clip(text, rect.width), style)
+            used += 1
+        return used
+
+
+class ResultPanel:
+    """What an install did: its outcome lines, the ledger and a failure banner."""
+
+    def __init__(self) -> None:
+        self.lines: list[tuple[str, str | None]] = []
+        self.banner: tuple[str, str] | None = None  # (message, style)
+
+    def set(self, lines, banner: tuple[str, str] | None = None) -> None:
+        self.lines = list(lines)
+        self.banner = banner
+
+    def clear(self) -> None:
+        self.lines = []
+        self.banner = None
+
+    def wrapped(self, width: int) -> list[tuple[str, str | None]]:
+        entries = ([self.banner] if self.banner is not None else []) + self.lines
+        wrapped: list[tuple[str, str | None]] = []
+        for text, style in entries:
             wrapped.extend((part, style) for part in wrap_lines([text], width) or [""])
         return wrapped
 

@@ -17,6 +17,7 @@ from .canvas import CursesCanvas
 from .layout import Rect, layout
 from .screens.base import Screen
 from .screens.library import LibraryView
+from .screens.presets import PresetsView
 from .screens.save_skill import SaveMenu
 from .theme import SELECTED, Theme
 
@@ -64,6 +65,7 @@ class App:
         self.update_badge = ""
         self.library_view = LibraryView(self)
         self.save_view = SaveMenu(self)
+        self.presets_view = PresetsView(self)
 
     # ---- state ---------------------------------------------------------
 
@@ -73,6 +75,8 @@ class App:
             return self.library_view
         if self.section == 1:
             return self.save_view
+        if self.section == 2:
+            return self.presets_view
         return None
 
     def reload_catalog(self) -> None:

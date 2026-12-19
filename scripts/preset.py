@@ -67,6 +67,34 @@ def print_installs(installs: list) -> None:
         print(f"  installed: {', '.join(parts) if parts else 'nothing recorded'}")
 
 
+def name_problem(name: str) -> str | None:
+    """Why name cannot be a preset name (None when it can), as the CLI says it."""
+    if not common.SAFE_NAME.fullmatch(name):
+        return f"preset name must match [a-z0-9][a-z0-9._-]*: {name!r}"
+    return None
+
+
+def empty_problem(name: str) -> str:
+    """The refusal for a preset operation with no members to work on."""
+    return f"nothing to add to {name!r}; pass skills or --settings NAME"
+
+
+def add_message(name: str, entry: dict, created: bool) -> str:
+    """The line `preset add` prints on success, shared with the TUI."""
+    verb = "Created" if created else "Updated"
+    return f"{verb} preset {name}: {len(entry['skills'])} skills, {len(entry['settings'])} settings"
+
+
+def remove_message(name: str, entry: dict, removed_whole: bool) -> str:
+    """The line `preset remove` prints on success, shared with the TUI."""
+    if removed_whole:
+        return f"Removed preset {name} together with its install records"
+    return (
+        f"Removed from preset {name}: "
+        f"{len(entry['skills'])} skills, {len(entry['settings'])} settings remain"
+    )
+
+
 def record_install(catalog: dict, name: str, skills_to: str | None, settings: list[str]) -> None:
     """Record an install: one entry per skills location, settings merged in."""
     entry = find_preset(catalog, name)
@@ -151,11 +179,12 @@ def add_members(catalog: dict, name: str, skills: list[str], settings: list[str]
 
 
 def cmd_add(args: argparse.Namespace) -> int:
-    if not common.SAFE_NAME.fullmatch(args.name):
-        print(f"Refused: preset name must match [a-z0-9][a-z0-9._-]*: {args.name!r}", file=sys.stderr)
+    problem = name_problem(args.name)
+    if problem:
+        print(f"Refused: {problem}", file=sys.stderr)
         return 1
     if not args.skills and not args.settings:
-        print(f"Refused: nothing to add to {args.name!r}; pass skills or --settings NAME", file=sys.stderr)
+        print(f"Refused: {empty_problem(args.name)}", file=sys.stderr)
         return 1
     try:
         library = common.resolve_library_dir(args.library_dir)
@@ -173,8 +202,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     except OSError as error:
         print(f"Refused: could not write catalog: {error}", file=sys.stderr)
         return 1
-    verb = "Created" if created else "Updated"
-    print(f"{verb} preset {args.name}: {len(entry['skills'])} skills, {len(entry['settings'])} settings")
+    print(add_message(args.name, entry, created))
     return 0
 
 
@@ -224,13 +252,7 @@ def cmd_remove(args: argparse.Namespace) -> int:
     except OSError as error:
         print(f"Refused: could not write catalog: {error}", file=sys.stderr)
         return 1
-    if removed_whole:
-        print(f"Removed preset {args.name} together with its install records")
-    else:
-        print(
-            f"Removed from preset {args.name}: "
-            f"{len(entry['skills'])} skills, {len(entry['settings'])} settings remain"
-        )
+    print(remove_message(args.name, entry, removed_whole))
     return 0
 
 
@@ -290,11 +312,18 @@ class InstallOutcome:
     installed_settings: list[str] = field(default_factory=list)
 
 
+def _blank_target(to: str | Path) -> bool:
+    """Whether to is no destination at all (Path("") is the cwd, not a target)."""
+    if isinstance(to, Path):
+        return not to.parts
+    return not str(to).strip()
+
+
 def plan_install(
     library: Path,
     catalog: dict,
     members: list[tuple[str, str]],
-    to: str,
+    to: str | Path,
     force: bool = False,
     preset: str | None = None,
 ) -> InstallPlan:
@@ -324,7 +353,7 @@ def plan_install(
             + "\n".join(f"  {line}" for line in missing),
         )
 
-    if not str(to).strip():
+    if _blank_target(to):
         # Path("") is the cwd: never install into whatever directory happens
         # to be current because the destination was left blank.
         raise Refusal("Refused", "install target must not be empty")
