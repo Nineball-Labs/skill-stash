@@ -8,21 +8,27 @@ from __future__ import annotations
 
 import copy
 import curses
+import os
 import time
 from pathlib import Path
 
 import stash_common as common
 
+from .bridge import load as load_cli
 from .canvas import CursesCanvas
 from .layout import Rect, layout
 from .screens.base import Screen
+from .screens.doctor import DoctorView
+from .screens.help import HelpOverlay
 from .screens.library import LibraryView
 from .screens.presets import PresetsView
 from .screens.save_skill import SaveMenu
 from .screens.setup import SetupView
+from .screens.update import UpdateView
 from .theme import SELECTED, Theme
 
 SECTIONS = ("Library", "Save", "Presets", "Setup", "System")
+SYSTEM_TABS = ("Doctor", "Update")
 RAIL = "rail"
 PANE = "pane"
 
@@ -68,6 +74,9 @@ class App:
         self.save_view = SaveMenu(self)
         self.presets_view = PresetsView(self)
         self.setup_view = SetupView(self)
+        self.doctor_view = DoctorView(self)
+        self.update_view = UpdateView(self)
+        self.system_tab = 0
 
     # ---- state ---------------------------------------------------------
 
@@ -81,11 +90,43 @@ class App:
             return self.presets_view
         if self.section == 3:
             return self.setup_view
+        if self.section == 4:
+            return self.system_view()
         return None
+
+    def system_view(self) -> Screen:
+        """The System tab currently shown (Doctor or Update)."""
+        return (self.doctor_view, self.update_view)[self.system_tab]
 
     def reload_catalog(self) -> None:
         """Reload the catalog after a screen changed it on disk."""
         self.catalog = common.load_catalog(self.library)
+
+    def open_ref(self, ref: dict | None) -> bool:
+        """Open the detail a report ref points at; False when it cannot be opened."""
+        if not ref:
+            return False
+        preset = ref.get("preset")
+        if preset:
+            self.select_section(2)
+            self.focus = PANE
+            return self.presets_view.reveal(preset)
+        kind, name = ref.get("kind"), ref.get("name")
+        if kind in ("skill", "setting") and name:
+            self.select_section(0)
+            self.focus = PANE
+            return self.library_view.reveal(kind, name)
+        return False
+
+    def refresh_update_badge(self) -> None:
+        """Show the launcher's cached update notice; the TUI never writes it."""
+        self.update_badge = ""
+        if os.environ.get("SKILL_STASH_UPDATE_CHECK") == "off":
+            return
+        update = load_cli("stash_cli_update")
+        cache = update.read_cache(update.cache_path())
+        if cache.get("ok") is True and cache.get("message"):
+            self.update_badge = "⬆ update"
 
     def counts_text(self) -> str:
         skills = len(self.catalog.get("skills", []))
@@ -99,12 +140,19 @@ class App:
     def select_section(self, index: int) -> None:
         if 0 <= index < len(SECTIONS):
             self.section = index
+            self.load_system()
 
     def move_section(self, delta: int) -> None:
         self.section = max(0, min(len(SECTIONS) - 1, self.section + delta))
 
     def toggle_focus(self) -> None:
         self.focus = PANE if self.focus == RAIL else RAIL
+        self.load_system()
+
+    def load_system(self) -> None:
+        """Load the System tab when it is actually shown (checks read HOME)."""
+        if self.section == 4 and self.focus == PANE:
+            self.system_view().ensure_loaded()
 
     def show_toast(self, message: str, seconds: float = 3.0) -> None:
         self.toast = message
@@ -143,6 +191,9 @@ class App:
         if screen is not None and screen.captures_text():
             screen.handle(key)  # a text field owns printable keys, q and digits too
             return
+        if key == "\t" and screen is not None and screen.wants_tab():
+            screen.handle(key)  # this screen owns Tab (the Update buttons)
+            return
         if key == "q":
             self.request_quit()
         elif key == "\t":
@@ -150,7 +201,11 @@ class App:
         elif isinstance(key, str) and key in "12345":
             self.select_section(int(key) - 1)
         elif key == "?":
-            self.show_toast("Help arrives in a later milestone")
+            self.push_modal(HelpOverlay())
+        elif self.section == 4 and self.focus == PANE and key in ("[", curses.KEY_LEFT):
+            self.system_tab = 0
+        elif self.section == 4 and self.focus == PANE and key in ("]", curses.KEY_RIGHT):
+            self.system_tab = 1
         elif self.focus == RAIL:
             if key in ("j", curses.KEY_DOWN):
                 self.move_section(1)
@@ -215,12 +270,28 @@ class App:
             return
         screen = self.active_screen()
         if screen is not None:
-            screen.render(canvas, Rect(y, rect.x, max(0, rect.bottom - y), rect.width))
+            top = y
+            if self.section == 4:
+                top = self.render_system_tabs(canvas, Rect(y, rect.x, max(0, rect.bottom - y), rect.width))
+            screen.render(canvas, Rect(top, rect.x, max(0, rect.bottom - top), rect.width))
             return
         if y < rect.bottom:
             canvas.addstr(y, rect.x + 2, self.section_label(), "accent")
         if y + 1 < rect.bottom:
             canvas.addstr(y + 1, rect.x + 2, "not built yet", None)
+
+    def render_system_tabs(self, canvas, rect) -> int:
+        """Draw the Doctor/Update tabs; return the first row below them."""
+        if rect.empty:
+            return rect.y
+        x = rect.x + 1
+        for index, label in enumerate(SYSTEM_TABS):
+            text = f" {label} "
+            if x + len(text) > rect.right:
+                break
+            canvas.addstr(rect.y, x, text, SELECTED if index == self.system_tab else "accent")
+            x += len(text) + 1
+        return rect.y + 1
 
     def render_footer(self, canvas, rect) -> None:
         if rect.empty:
@@ -236,12 +307,16 @@ class App:
             return " 1-5 section  j/k move  tab pane  q quit "
         screen = self.active_screen()
         if screen is not None and screen.hints():
-            return screen.hints()
+            hints = screen.hints()
+            if self.section == 4:
+                hints = hints.rstrip() + "  [ / ] tabs "
+            return hints
         return " tab rail  q quit "
 
     # ---- curses loop ---------------------------------------------------
 
     def run(self, stdscr) -> None:
+        self.refresh_update_badge()
         try:
             curses.curs_set(0)
         except curses.error:

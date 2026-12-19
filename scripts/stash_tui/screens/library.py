@@ -396,6 +396,18 @@ class LibraryView(Screen):
         row = self.table.selected_row()
         return row.ref if row is not None and isinstance(row.ref, tuple) else None
 
+    def reveal(self, kind: str, name: str) -> bool:
+        """Select one item and open its detail; False when it is not in the table."""
+        self.mode = "table"
+        self.detail = None
+        self.model.query = ""  # a jump must not be hidden by a stale filter
+        self.model.kind = None
+        self.rebuild(keep=(kind, name))
+        if self.selected_ref() != (kind, name):
+            return False
+        self.open_detail()
+        return self.detail is not None
+
     def captures_text(self) -> bool:
         # An open dialog or form owns keys (digits included); q is text there.
         return (

@@ -526,6 +526,17 @@ class PresetsView(Screen):
             return self.detail.name
         return self.selected()
 
+    def reveal(self, name: str) -> bool:
+        """Select one preset and open its detail; False when it is gone."""
+        self.sync_catalog()
+        self.mode = "table"
+        self.detail = None
+        self.rebuild(keep=name)
+        if self.selected() != name:
+            return False
+        self.open_detail()
+        return self.detail is not None
+
     def captures_text(self) -> bool:
         return self.dialog is not None or self.form is not None or self.install is not None
 

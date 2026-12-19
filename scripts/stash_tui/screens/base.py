@@ -19,6 +19,10 @@ class Screen:
         """Whether printable keys belong to this screen right now (a text field)."""
         return False
 
+    def wants_tab(self) -> bool:
+        """Whether Tab belongs to this screen instead of the rail/pane switch."""
+        return False
+
     def hints(self) -> str:
         """Footer hints for this screen ("" falls back to the app's own)."""
         return ""
