@@ -15,11 +15,13 @@ import re
 import shutil
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
+from stash_tui.results import Line, Outcome, Refusal  # noqa: E402
 
 EXCLUDED = {".git", "backups", "cache", "node_modules", "sessions", "telemetry"}
 EXCLUDED_NAME = re.compile(
@@ -182,6 +184,88 @@ def collect_files(source: Path) -> tuple[list[tuple[Path, bytes, int]], list[Pat
     return files, sorted(skipped, key=lambda p: p.parts)
 
 
+@dataclass
+class SavePlan:
+    """A checked save: everything that can fail was resolved before writing."""
+
+    catalog: dict
+    skills_dir: Path
+    destination: Path
+    name: str
+    files: list[tuple[Path, bytes, int]]
+    skipped: list[Path]
+    record: dict
+
+
+def plan_save(
+    library: Path, source: Path, source_text: str | None = None, install_to: str | None = None
+) -> SavePlan:
+    """Check the destination and catalog and gather the files; Refusal on trouble."""
+    name = common.sanitize_name(source.name)
+    skills_dir = library / "skills"
+    destination = skills_dir / name
+    if os.path.lexists(destination):  # also catches a dangling symlink
+        raise Refusal("Refused", f"{destination} already exists")
+    catalog = common.load_catalog(library)
+    skills = catalog["skills"]
+    if any(item.get("name") == name for item in skills):
+        raise Refusal("Refused", f"{name} is already in the catalog")
+    files, skipped = collect_files(source)
+    # Compute everything that can fail before anything is moved into place.
+    try:
+        recorded_source = (
+            source_text or find_lock_source(source, name) or "not recorded by installer"
+        )
+    except RecursionError:
+        recorded_source = source_text or "not recorded by installer"
+    record = {
+        "name": name,
+        "path": f"skills/{name}",
+        "source": recorded_source,
+        "install_to": install_to or common.tilde(source),
+    }
+    return SavePlan(catalog, skills_dir, destination, name, files, skipped, record)
+
+
+def execute_save(library: Path, plan: SavePlan) -> Outcome:
+    """Stage the files, move them into place and update the catalog."""
+    staging: Path | None = None
+    try:
+        plan.skills_dir.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{plan.name}-", dir=plan.skills_dir))
+        for relative, data, mode in plan.files:
+            target = staging / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            target.chmod(mode)
+        os.rename(staging, plan.destination)
+    except OSError as error:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+        return Outcome(
+            1, [Line("error", f"Refused skill: could not write to {plan.skills_dir}: {error}")]
+        )
+    except BaseException:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    plan.catalog["skills"].append(plan.record)
+    try:
+        common.write_catalog(library, plan.catalog)
+    except OSError as error:
+        shutil.rmtree(plan.destination, ignore_errors=True)
+        return Outcome(1, [Line("error", f"Refused skill: could not update catalog: {error}")])
+
+    lines = [Line("ok", f"Skipped (excluded): {path}") for path in plan.skipped]
+    lines += [
+        Line("ok", f"Saved {plan.name} to {plan.destination}"),
+        Line("ok", f"Cataloged original install location: {plan.record['install_to']}"),
+        Line("ok", "Review saved files before sharing them; secret scanning is best-effort."),
+    ]
+    return Outcome(0, lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="stash-skill",
@@ -222,71 +306,18 @@ def main() -> int:
     if not name:
         parser.error("could not derive a safe skill name from the directory")
 
-    skills_dir = library / "skills"
-    destination = skills_dir / name
-    if os.path.lexists(destination):  # also catches a dangling symlink
-        print(f"Refused: {destination} already exists", file=sys.stderr)
-        return 1
-
     try:
-        catalog = common.load_catalog(library)
-        skills = catalog["skills"]
-        if any(item.get("name") == name for item in skills):
-            print(f"Refused: {name} is already in the catalog", file=sys.stderr)
-            return 1
-        files, skipped = collect_files(source)
+        plan = plan_save(library, source, args.source, args.install_to)
+    except Refusal as refusal:
+        print(refusal, file=sys.stderr)
+        return 1
     except (OSError, common.CatalogError, ValueError) as error:
         print(f"Refused skill: {error}", file=sys.stderr)
         return 1
-
-    # Compute everything that can fail before anything is moved into place.
-    try:
-        recorded_source = (
-            args.source or find_lock_source(source, name) or "not recorded by installer"
-        )
-    except RecursionError:
-        recorded_source = args.source or "not recorded by installer"
-    record = {
-        "name": name,
-        "path": f"skills/{name}",
-        "source": recorded_source,
-        "install_to": args.install_to or common.tilde(source),
-    }
-
-    staging: Path | None = None
-    try:
-        skills_dir.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=skills_dir))
-        for relative, data, mode in files:
-            target = staging / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            target.chmod(mode)
-        os.rename(staging, destination)
-    except OSError as error:
-        if staging is not None:
-            shutil.rmtree(staging, ignore_errors=True)
-        print(f"Refused skill: could not write to {skills_dir}: {error}", file=sys.stderr)
-        return 1
-    except BaseException:
-        if staging is not None:
-            shutil.rmtree(staging, ignore_errors=True)
-        raise
-
-    skills.append(record)
-    try:
-        common.write_catalog(library, catalog)
-    except OSError as error:
-        shutil.rmtree(destination, ignore_errors=True)
-        print(f"Refused skill: could not update catalog: {error}", file=sys.stderr)
-        return 1
-
-    for path in skipped:
-        print(f"Skipped (excluded): {path}")
-    print(f"Saved {name} to {destination}")
-    print(f"Cataloged original install location: {record['install_to']}")
-    print("Review saved files before sharing them; secret scanning is best-effort.")
-    return 0
+    outcome = execute_save(library, plan)
+    for line in outcome.lines:
+        print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
+    return outcome.code
 
 
 if __name__ == "__main__":

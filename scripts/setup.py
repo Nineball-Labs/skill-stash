@@ -481,8 +481,9 @@ def plan_claude_import(target: Path, notes: list[str]) -> str | None:
     return text + ("\n" if text else "") + CLAUDE_IMPORT + "\n"
 
 
-def plan_full(args: argparse.Namespace, target: Path, library: Path, roles: list[dict],
-              profile: dict[str, str], models: dict[str, str], notes: list[str]) -> dict[Path, str]:
+def plan_full(target: Path, library: Path, roles: list[dict], profile: dict[str, str],
+              models: dict[str, str], notes: list[str], force: bool = False,
+              no_claude: bool = False) -> dict[Path, str]:
     values = base_values(profile, roles, models)
     generated: dict[Path, str] = {
         SETUP_FILE: setup_document(profile, roles, models),
@@ -502,14 +503,14 @@ def plan_full(args: argparse.Namespace, target: Path, library: Path, roles: list
             raise SetupError(f"a directory is in the way: {relative}")
         if read_text(path) != text:
             conflicts.append(str(relative))
-    if conflicts and not args.force:
+    if conflicts and not force:
         raise SetupError(
             "these files already exist and differ (use --force to replace them, "
             "or --models to change only models):\n" + "\n".join(f"  {c}" for c in conflicts)
         )
 
     merged = {OPENCODE_CONFIG: plan_opencode_config(target, notes)}
-    if not args.no_claude:
+    if not no_claude:
         merged[CLAUDE_FILE] = plan_claude_import(target, notes)
     generated.update({relative: text for relative, text in merged.items() if text is not None})
     return generated
@@ -555,6 +556,33 @@ def plan_models(target: Path, library: Path, roles: list[dict], profile: dict[st
 
 
 # ---- main -----------------------------------------------------------------
+
+
+def build_plan(target: Path, library: Path, roles: list[dict], profile: dict[str, str],
+               models: dict[str, str], models_only: bool, force: bool,
+               no_claude: bool) -> tuple[dict[Path, str], list[str]]:
+    """The files to write and the notes to print, without writing anything."""
+    notes: list[str] = []
+    if models_only:
+        planned = plan_models(target, library, roles, profile, models)
+    else:
+        planned = plan_full(target, library, roles, profile, models, notes, force, no_claude)
+    return planned, notes
+
+
+def write_plan(target: Path, changes: dict[Path, str]) -> tuple[list[Path], OSError | None]:
+    """Write the changed files; returns what was written and the error that stopped it."""
+    written: list[Path] = []
+    try:
+        for relative, text in changes.items():
+            path = target / relative
+            if path.is_symlink():
+                path.unlink()
+            common.write_private_file(path, text.encode("utf-8"), 0o644)
+            written.append(relative)
+    except OSError as error:
+        return written, error
+    return written, None
 
 
 def run(args: argparse.Namespace) -> int:
@@ -607,11 +635,9 @@ def run(args: argparse.Namespace) -> int:
         )
     check_values(profile, models)
 
-    notes: list[str] = []
-    if args.models:
-        planned = plan_models(target, library, roles, profile, models)
-    else:
-        planned = plan_full(args, target, library, roles, profile, models, notes)
+    planned, notes = build_plan(
+        target, library, roles, profile, models, args.models, args.force, args.no_claude
+    )
     changes = {rel: text for rel, text in planned.items() if read_text(target / rel) != text}
 
     if interactive:
@@ -627,15 +653,8 @@ def run(args: argparse.Namespace) -> int:
     if interactive and ask("Write these files? [y/N] ").strip().lower() != "y":
         raise Aborted("nothing was written")
 
-    written: list[Path] = []
-    try:
-        for relative, text in changes.items():
-            path = target / relative
-            if path.is_symlink():
-                path.unlink()
-            common.write_private_file(path, text.encode("utf-8"), 0o644)
-            written.append(relative)
-    except OSError as error:
+    written, error = write_plan(target, changes)
+    if error is not None:
         for relative in written:
             print(f"Wrote {relative}")
         print(f"Error: {error}", file=sys.stderr)

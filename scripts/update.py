@@ -27,6 +27,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
+from stash_tui.results import Line  # noqa: E402
 
 CHECK_INTERVAL = 24 * 60 * 60
 FAILURE_INTERVAL = 60 * 60
@@ -192,77 +193,123 @@ def notify() -> None:
 # ---- explicit check and update --------------------------------------------
 
 
-def report_state(state: dict) -> None:
+def state_lines(state: dict) -> list[Line]:
+    """The report about the current state, as stdout lines."""
     message = summarize(state)
     if message:
-        print(f"{NOTICE_PREFIX} {message}")
-    else:
-        extra = f" ({state['ahead']} commit(s) ahead)" if state["ahead"] else ""
-        print(f"{NOTICE_PREFIX} up to date: branch {state['branch']} at {state['target']}{extra}.")
+        return [Line("ok", f"{NOTICE_PREFIX} {message}")]
+    extra = f" ({state['ahead']} commit(s) ahead)" if state["ahead"] else ""
+    return [Line("ok", f"{NOTICE_PREFIX} up to date: branch {state['branch']} at {state['target']}{extra}.")]
+
+
+def check_lines(root: Path) -> tuple[int, list[Line]]:
+    """Report whether an update is available; change nothing but remote refs."""
+    if not is_checkout(root):
+        return 0, [Line("ok", f"{NOTICE_PREFIX} {root} is not a git checkout; there is nothing to update.")]
+    fetch(root, timeout=30)
+    state = assess(root)
+    if state["branch"] is None:
+        return 1, [Line("warn", f"{NOTICE_PREFIX} the checkout is on a detached HEAD; switch to a branch first.")]
+    if state["target"] is None:
+        return 0, [
+            Line(
+                "ok",
+                f"{NOTICE_PREFIX} branch {state['branch']} has no upstream and there is no origin default branch.",
+            )
+        ]
+    lines = state_lines(state)
+    if state["upstream"] is None and state["behind"]:
+        lines.append(
+            Line(
+                "ok",
+                f"  To update: git -C {root} switch {state['target'].split('/', 1)[-1]} && git -C {root} pull --ff-only",
+            )
+        )
+    return 0, lines
+
+
+def apply_lines(root: Path) -> tuple[int, list[Line]]:
+    """Fast-forward the checkout to its upstream when that is safe."""
+    if not is_checkout(root):
+        return 0, [Line("ok", f"{NOTICE_PREFIX} {root} is not a git checkout; there is nothing to update.")]
+    fetch(root, timeout=30)
+    state = assess(root)
+    if state["branch"] is None:
+        return 1, [Line("warn", f"{NOTICE_PREFIX} the checkout is on a detached HEAD; switch to a branch first.")]
+    if state["target"] is None:
+        return 0, [
+            Line(
+                "ok",
+                f"{NOTICE_PREFIX} branch {state['branch']} has no upstream and there is no origin default branch.",
+            )
+        ]
+    if state["behind"] == 0:
+        return 0, state_lines(state) + [Line("ok", f"{NOTICE_PREFIX} nothing to update.")]
+    lines = state_lines(state)
+    if state["upstream"] is None:
+        lines.append(
+            Line(
+                "ok",
+                f"{NOTICE_PREFIX} branch {state['branch']} has no upstream to pull from; not changing it.",
+            )
+        )
+        lines.append(
+            Line(
+                "ok",
+                f"  Suggested: git -C {root} switch {state['target'].split('/', 1)[-1]} && git -C {root} pull --ff-only",
+            )
+        )
+        return 1, lines
+    if state["ahead"]:
+        lines.append(
+            Line(
+                "ok",
+                f"{NOTICE_PREFIX} branch {state['branch']} has local commits not on {state['target']}; not updating.",
+            )
+        )
+        lines.append(Line("ok", "  Rebase or merge it yourself when you are ready."))
+        return 1, lines
+    dirty = output(root, "status", "--porcelain", "--untracked-files=no")
+    if dirty is None:
+        lines.append(Line("error", f"{NOTICE_PREFIX} could not read the working tree state."))
+        return 1, lines
+    if dirty:
+        lines.append(
+            Line(
+                "ok",
+                f"{NOTICE_PREFIX} the working tree has uncommitted changes; commit or stash them first:",
+            )
+        )
+        lines += [Line("ok", f"  {line}") for line in dirty.splitlines()]
+        return 1, lines
+    done = git(root, "pull", "--quiet", "--ff-only", timeout=PULL_TIMEOUT)
+    if done is None or done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip() if done else "git did not run"
+        lines.append(Line("error", f"{NOTICE_PREFIX} fast-forward failed: {detail}"))
+        return 1, lines
+    head = output(root, "log", "-1", "--oneline") or ""
+    lines.append(Line("ok", f"{NOTICE_PREFIX} updated branch {state['branch']} to {state['target']}: {head}"))
+    return 0, lines
+
+
+def print_lines(lines: list[Line]) -> None:
+    """Print lines to the streams the CLI has always used."""
+    for line in lines:
+        print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
 
 
 def describe(root: Path) -> int:
     """Report whether an update is available; change nothing but remote refs."""
-    if not is_checkout(root):
-        print(f"{NOTICE_PREFIX} {root} is not a git checkout; there is nothing to update.")
-        return 0
-    fetch(root, timeout=30)
-    state = assess(root)
-    if state["branch"] is None:
-        print(f"{NOTICE_PREFIX} the checkout is on a detached HEAD; switch to a branch first.")
-        return 1
-    if state["target"] is None:
-        print(f"{NOTICE_PREFIX} branch {state['branch']} has no upstream and there is no origin default branch.")
-        return 0
-    report_state(state)
-    if state["upstream"] is None and state["behind"]:
-        print(f"  To update: git -C {root} switch {state['target'].split('/', 1)[-1]} && git -C {root} pull --ff-only")
-    return 0
+    code, lines = check_lines(root)
+    print_lines(lines)
+    return code
 
 
 def update(root: Path) -> int:
     """Fast-forward the checkout to its upstream when that is safe."""
-    if not is_checkout(root):
-        print(f"{NOTICE_PREFIX} {root} is not a git checkout; there is nothing to update.")
-        return 0
-    fetch(root, timeout=30)
-    state = assess(root)
-    if state["branch"] is None:
-        print(f"{NOTICE_PREFIX} the checkout is on a detached HEAD; switch to a branch first.")
-        return 1
-    if state["target"] is None:
-        print(f"{NOTICE_PREFIX} branch {state['branch']} has no upstream and there is no origin default branch.")
-        return 0
-    if state["behind"] == 0:
-        report_state(state)
-        print(f"{NOTICE_PREFIX} nothing to update.")
-        return 0
-    report_state(state)
-    if state["upstream"] is None:
-        print(f"{NOTICE_PREFIX} branch {state['branch']} has no upstream to pull from; not changing it.")
-        print(f"  Suggested: git -C {root} switch {state['target'].split('/', 1)[-1]} && git -C {root} pull --ff-only")
-        return 1
-    if state["ahead"]:
-        print(f"{NOTICE_PREFIX} branch {state['branch']} has local commits not on {state['target']}; not updating.")
-        print("  Rebase or merge it yourself when you are ready.")
-        return 1
-    dirty = output(root, "status", "--porcelain", "--untracked-files=no")
-    if dirty is None:
-        print(f"{NOTICE_PREFIX} could not read the working tree state.", file=sys.stderr)
-        return 1
-    if dirty:
-        print(f"{NOTICE_PREFIX} the working tree has uncommitted changes; commit or stash them first:")
-        for line in dirty.splitlines():
-            print(f"  {line}")
-        return 1
-    done = git(root, "pull", "--quiet", "--ff-only", timeout=PULL_TIMEOUT)
-    if done is None or done.returncode != 0:
-        detail = (done.stderr or done.stdout).strip() if done else "git did not run"
-        print(f"{NOTICE_PREFIX} fast-forward failed: {detail}", file=sys.stderr)
-        return 1
-    head = output(root, "log", "-1", "--oneline") or ""
-    print(f"{NOTICE_PREFIX} updated branch {state['branch']} to {state['target']}: {head}")
-    return 0
+    code, lines = apply_lines(root)
+    print_lines(lines)
+    return code
 
 
 def main() -> int:

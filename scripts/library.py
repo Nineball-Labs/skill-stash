@@ -16,11 +16,13 @@ import json
 import os
 import shutil
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
+from stash_tui.results import Line, Outcome  # noqa: E402
 
 KINDS = ("skill", "setting")
 CATALOG_KEYS = {"skill": "skills", "setting": "assets"}
@@ -134,20 +136,22 @@ def cmd_list(args: argparse.Namespace, library: Path, catalog: dict) -> int:
 # ---- show -----------------------------------------------------------------
 
 
-def cmd_show(args: argparse.Namespace, library: Path, catalog: dict) -> int:
-    kind, record = pick_entry(catalog, args.name, args.kind)
+def read_entry(
+    library: Path, catalog: dict, name: str, kind: str | None = None
+) -> tuple[str, dict, str]:
+    """The saved item called name and its content ("" when it cannot be read)."""
+    kind, record = pick_entry(catalog, name, kind)
     path = saved_path(library, record)
     content = ""
-    if kind == "skill":
-        try:
-            content = (path / "SKILL.md").read_text()
-        except (OSError, UnicodeDecodeError):
-            content = ""
-    else:
-        try:
-            content = path.read_text()
-        except (OSError, UnicodeDecodeError):
-            content = ""
+    try:
+        content = (path / "SKILL.md").read_text() if kind == "skill" else path.read_text()
+    except (OSError, UnicodeDecodeError):
+        content = ""
+    return kind, record, content
+
+
+def cmd_show(args: argparse.Namespace, library: Path, catalog: dict) -> int:
+    kind, record, content = read_entry(library, catalog, args.name, args.kind)
     if args.json:
         print(json.dumps({"kind": kind, "record": record, "content": content}, indent=2, sort_keys=True))
         return 0
@@ -175,46 +179,75 @@ def ensure_inside(library: Path, path: Path) -> Path:
     return path
 
 
-def cmd_remove(args: argparse.Namespace, library: Path, catalog: dict) -> int:
-    kind, record = pick_entry(catalog, args.name, args.kind)
+@dataclass
+class RemovePlan:
+    """A checked removal: the files may already be gone, the catalog entry is not."""
+
+    kind: str
+    name: str
+    record: dict
+    path: Path
+    exists: bool
+    users: list[str]
+
+
+def plan_remove(
+    library: Path, catalog: dict, name: str, kind: str | None = None, force: bool = False
+) -> RemovePlan:
+    """Check that name can be removed; raise Refused with the CLI's exact wording."""
+    kind, record = pick_entry(catalog, name, kind)
     name = record["name"]
     path = ensure_inside(library, saved_path(library, record))
     users = presets_using(catalog, kind, name)
-    if users and not args.force:
+    if users and not force:
         raise Refused(
             f"{kind} {name!r} is used by preset(s): {', '.join(users)}; "
             "remove it from them first, or pass --force"
         )
-    exists = os.path.lexists(path)
-    if not exists:
-        print(f"Note: the saved files for {name!r} are already gone: {path}")
+    return RemovePlan(kind, name, record, path, os.path.lexists(path), users)
+
+
+def apply_remove(library: Path, catalog: dict, plan: RemovePlan) -> Outcome:
+    """Delete the saved files and catalog entry; return the lines to print."""
+    if plan.exists:
+        try:
+            if plan.path.is_dir():
+                shutil.rmtree(plan.path)
+            else:
+                plan.path.unlink()
+        except OSError as error:
+            raise Refused(f"could not delete {plan.path}: {error}") from error
+    catalog[CATALOG_KEYS[plan.kind]].remove(plan.record)
+    try:
+        common.write_catalog(library, catalog)
+    except OSError as error:
+        return Outcome(
+            1, [Line("error", f"Error: files removed but the catalog was not updated: {error}")]
+        )
+    return Outcome(0, [Line("ok", f"Removed {plan.kind} {plan.name!r} from the library.")])
+
+
+def cmd_remove(args: argparse.Namespace, library: Path, catalog: dict) -> int:
+    plan = plan_remove(library, catalog, args.name, args.kind, args.force)
+    if not plan.exists:
+        print(f"Note: the saved files for {plan.name!r} are already gone: {plan.path}")
     if args.dry_run:
-        print(f"Would remove {kind} {name!r} from the library: {record.get('path')}")
+        print(f"Would remove {plan.kind} {plan.name!r} from the library: {plan.record.get('path')}")
     else:
         if not args.yes:
             answer = input(
-                f"Remove {kind} {name!r} from the library? Installed copies are not touched. [y/N] "
+                f"Remove {plan.kind} {plan.name!r} from the library? Installed copies are not touched. [y/N] "
             )
             if answer.strip().lower() not in ("y", "yes"):
                 print("Nothing removed.")
                 return 1
-        if exists:
-            try:
-                if path.is_dir():
-                    shutil.rmtree(path)
-                else:
-                    path.unlink()
-            except OSError as error:
-                raise Refused(f"could not delete {path}: {error}") from error
-        catalog[CATALOG_KEYS[kind]].remove(record)
-        try:
-            common.write_catalog(library, catalog)
-        except OSError as error:
-            print(f"Error: files removed but the catalog was not updated: {error}", file=sys.stderr)
-            return 1
-        print(f"Removed {kind} {name!r} from the library.")
-    if users:
-        print(f"Preset(s) {', '.join(users)} still reference {name!r}; they will report it missing.")
+        outcome = apply_remove(library, catalog, plan)
+        for line in outcome.lines:
+            print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
+        if outcome.code:
+            return outcome.code
+    if plan.users:
+        print(f"Preset(s) {', '.join(plan.users)} still reference {plan.name!r}; they will report it missing.")
     return 0
 
 
