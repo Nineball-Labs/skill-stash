@@ -4,7 +4,7 @@ import sys
 import unittest
 
 from helpers import PROJECT, snapshot_tree
-from tui_helpers import add_scripts_path
+from tui_helpers import SCRIPTS, add_scripts_path
 
 add_scripts_path()
 
@@ -29,9 +29,10 @@ class BridgeTests(unittest.TestCase):
     def test_loading_writes_no_bytecode(self):
         for name in bridge.MODULES:
             sys.modules.pop(name, None)
-        before = snapshot_tree(PROJECT)
+        before = snapshot_tree(SCRIPTS)
         bridge.load_all()
-        self.assertEqual(snapshot_tree(PROJECT), before)
+        self.assertEqual(snapshot_tree(SCRIPTS), before)
+        self.assertFalse((PROJECT / "__pycache__").exists())
 
 
 if __name__ == "__main__":

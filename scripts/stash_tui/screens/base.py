@@ -14,3 +14,11 @@ class Screen:
     def handle(self, key):
         """Handle one key; return None or an action for the app to apply."""
         return None
+
+    def captures_text(self) -> bool:
+        """Whether printable keys belong to this screen right now (a text field)."""
+        return False
+
+    def hints(self) -> str:
+        """Footer hints for this screen ("" falls back to the app's own)."""
+        return ""

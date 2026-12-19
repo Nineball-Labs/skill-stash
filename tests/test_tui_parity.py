@@ -71,7 +71,7 @@ class ParityTests(SandboxCase):
             catalog = LIBRARY.common.load_catalog(self.lib)
             with self.assertRaises(LIBRARY.Refused) as caught:
                 LIBRARY.plan_remove(self.lib, catalog, "alpha")
-        self.assertIn(f"Refused: {caught.exception}", cli.err)
+        self.assertIn(str(caught.exception), cli.err)
         self.assertIn("frontend", cli.err)
         self.assertEqual(snapshot_tree(self.lib), before)
 
@@ -182,8 +182,16 @@ class DirectTests(SandboxCase):
             kind, record, content = LIBRARY.read_entry(self.lib, catalog, "alpha")
             self.assertEqual((kind, record["name"]), ("skill", "alpha"))
             self.assertEqual(content, "# Demo\n")
+            # The library root is the one that decides where content is read.
+            elsewhere = self.tmp / "elsewhere"
+            elsewhere.mkdir()
+            self.assertEqual(LIBRARY.read_entry(elsewhere, catalog, "alpha")[2], "")
             with self.assertRaises(LIBRARY.Refused):
                 LIBRARY.read_entry(self.lib, catalog, "missing")
+
+    def test_library_refusal_is_the_shared_type(self):
+        self.assertTrue(issubclass(LIBRARY.Refused, Refusal))
+        self.assertEqual(str(LIBRARY.Refused("boom")), "Refused: boom")
 
     def test_library_plan_and_apply_remove(self):
         self.save_one()

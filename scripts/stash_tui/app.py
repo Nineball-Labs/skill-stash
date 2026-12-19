@@ -15,6 +15,7 @@ import stash_common as common
 from .canvas import CursesCanvas
 from .layout import Rect, layout
 from .screens.base import Screen
+from .screens.library import LibraryView
 from .theme import SELECTED, Theme
 
 SECTIONS = ("Library", "Save", "Presets", "Setup", "System")
@@ -41,7 +42,9 @@ class App:
     def __init__(self, library: Path, catalog: dict | None = None, theme: Theme | None = None,
                  clock=time.monotonic) -> None:
         self.library = Path(library)
-        self.catalog = catalog or {}
+        self.catalog = catalog if catalog is not None else {}
+        for key in ("skills", "assets", "presets"):
+            self.catalog.setdefault(key, [])
         self.theme = theme or Theme()
         self.clock = clock
         self.section = 0
@@ -54,8 +57,17 @@ class App:
         self.dirty = False
         self.confirm_unsaved = None
         self.update_badge = ""
+        self.library_view = LibraryView(self)
 
     # ---- state ---------------------------------------------------------
+
+    def active_screen(self) -> Screen | None:
+        """The screen of the current section, when that section has one."""
+        return self.library_view if self.section == 0 else None
+
+    def reload_catalog(self) -> None:
+        """Reload the catalog after a screen changed it on disk."""
+        self.catalog = common.load_catalog(self.library)
 
     def counts_text(self) -> str:
         skills = len(self.catalog.get("skills", []))
@@ -102,7 +114,14 @@ class App:
         if self.modals:
             self.modals[-1].handle(key)
             return
-        if key in ("q", "\x03"):
+        if key == "\x03":
+            self.request_quit()
+            return
+        screen = self.active_screen() if self.focus == PANE else None
+        if screen is not None and screen.captures_text():
+            screen.handle(key)  # a text field owns printable keys, q and digits too
+            return
+        if key == "q":
             self.request_quit()
         elif key == "\t":
             self.toggle_focus()
@@ -115,6 +134,8 @@ class App:
                 self.move_section(1)
             elif key in ("k", curses.KEY_UP):
                 self.move_section(-1)
+        elif screen is not None:
+            screen.handle(key)
 
     # ---- rendering -----------------------------------------------------
 
@@ -170,6 +191,10 @@ class App:
             modal_rect = Rect(y, rect.x, max(0, rect.bottom - y), rect.width)
             self.modals[-1].render(canvas, modal_rect)
             return
+        screen = self.active_screen()
+        if screen is not None:
+            screen.render(canvas, Rect(y, rect.x, max(0, rect.bottom - y), rect.width))
+            return
         if y < rect.bottom:
             canvas.addstr(y, rect.x + 2, self.section_label(), "accent")
         if y + 1 < rect.bottom:
@@ -186,6 +211,9 @@ class App:
             return " esc cancel  enter confirm "
         if self.focus == RAIL:
             return " 1-5 section  j/k move  tab pane  q quit "
+        screen = self.active_screen()
+        if screen is not None and screen.hints():
+            return screen.hints()
         return " tab rail  q quit "
 
     # ---- curses loop ---------------------------------------------------

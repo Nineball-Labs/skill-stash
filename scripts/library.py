@@ -22,15 +22,18 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
-from stash_tui.results import Line, Outcome  # noqa: E402
+from stash_tui.results import Line, Outcome, Refusal  # noqa: E402
 
 KINDS = ("skill", "setting")
 CATALOG_KEYS = {"skill": "skills", "setting": "assets"}
 PRESET_KEYS = {"skill": "skills", "setting": "settings"}
 
 
-class Refused(ValueError):
-    """A request that must not be carried out."""
+class Refused(Refusal):
+    """A request that must not be carried out; prints as "Refused: message"."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("Refused", message)
 
 
 # ---- catalog lookups ------------------------------------------------------
@@ -290,8 +293,8 @@ def main() -> int:
         library = common.resolve_library_dir(args.library_dir)
         catalog = common.load_catalog(library)
         return handlers[args.command](args, library, catalog)
-    except Refused as error:
-        print(f"Refused: {error}", file=sys.stderr)
+    except Refusal as error:
+        print(str(error), file=sys.stderr)
         return 1
     except (ValueError, common.CatalogError) as error:
         print(f"Refused: {error}", file=sys.stderr)

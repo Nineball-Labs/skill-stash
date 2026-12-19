@@ -20,11 +20,20 @@ KEYMAP = {
     ),
     "table": (
         ("j / down", "next row"),
-        ("k / up", "previous row"),
+        ("up", "previous row"),
+        ("g / G", "first / last row"),
         ("enter", "open the selected item"),
-        ("/", "filter"),
+        ("/", "filter (esc clears it)"),
+        ("k", "cycle the kind filter"),
+        ("o", "cycle the sort order"),
+        ("d", "remove the selected item"),
+        ("i", "install the selected item"),
+        ("p", "edit preset membership"),
     ),
     "detail": (
+        ("j / k", "scroll one line"),
+        ("space / b", "page down / up"),
+        ("g / G", "top / bottom"),
         ("esc", "back to the table"),
     ),
     "form": (

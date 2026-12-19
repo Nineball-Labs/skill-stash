@@ -198,10 +198,14 @@ class SavePlan:
 
 
 def plan_save(
-    library: Path, source: Path, source_text: str | None = None, install_to: str | None = None
+    library: Path,
+    source: Path,
+    source_text: str | None = None,
+    install_to: str | None = None,
+    name: str | None = None,
 ) -> SavePlan:
     """Check the destination and catalog and gather the files; Refusal on trouble."""
-    name = common.sanitize_name(source.name)
+    name = common.sanitize_name(source.name) if name is None else name
     skills_dir = library / "skills"
     destination = skills_dir / name
     if os.path.lexists(destination):  # also catches a dangling symlink
@@ -307,7 +311,7 @@ def main() -> int:
         parser.error("could not derive a safe skill name from the directory")
 
     try:
-        plan = plan_save(library, source, args.source, args.install_to)
+        plan = plan_save(library, source, args.source, args.install_to, name)
     except Refusal as refusal:
         print(refusal, file=sys.stderr)
         return 1

@@ -15,6 +15,7 @@ from helpers import (
     LAUNCHER,
     LIBRARY,
     PRESET,
+    PROJECT,
     SAVE_SKILL,
     SETUP,
     UPDATE,
@@ -266,6 +267,27 @@ SHOW_JSON = literal(
     """
 )
 
+DOCTOR_JSON = literal(
+    """\
+    {
+      "errors": [
+        "preset 'broken' references a missing skill: 'gamma'"
+      ],
+      "info": [
+        "not installed on PATH; run ./install-stash-skill from the checkout",
+        "@PROJECT@ is not a git checkout; there is nothing to update"
+      ],
+      "ok": [
+        "1 of 1 saved skill(s) are complete",
+        "1 of 1 saved setting(s) are present",
+        "2 preset(s) checked",
+        "library permissions are private"
+      ],
+      "warnings": []
+    }
+    """
+).replace("@PROJECT@", str(PROJECT))
+
 REMOVE_REFUSAL = (
     "Refused: skill 'alpha' is used by preset(s): frontend; "
     "remove it from them first, or pass --force\n"
@@ -348,6 +370,23 @@ class ContractTests(SandboxCase):
         run = self.library_cmd("show", "alpha", "--json", "--library-dir", str(self.lib))
         self.assertEqual(run.code, 0, run.err)
         self.assertEqual(run.out, SHOW_JSON)
+
+    def test_doctor_json_output_is_unchanged(self):
+        self.seed_library()
+        # Private permissions keep temporary paths out of the report, and an
+        # empty PATH makes the checkout check deterministic (no git means
+        # "not a git checkout"), so the literal never depends on the branch.
+        for path in [self.lib, *self.lib.rglob("*")]:
+            path.chmod(0o700 if path.is_dir() else 0o600)
+        no_bin = self.tmp / "no-bin"
+        no_bin.mkdir()
+        run = self.run_cmd(
+            [sys.executable, str(DOCTOR), "--json", "--library-dir", str(self.lib)],
+            PATH=str(no_bin),
+        )
+        self.assertEqual(run.code, 1, run.err)
+        self.assertEqual(run.out, DOCTOR_JSON)
+        self.assertEqual(run.err, "")
 
     # ---- refusals ----------------------------------------------------------
 
