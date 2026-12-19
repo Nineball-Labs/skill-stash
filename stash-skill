@@ -41,9 +41,13 @@ menu_args_ok() {
       --no-color) shift ;;
       --library-dir)
         [ "$#" -ge 2 ] || return 1
+        case $2 in -*) return 1 ;; esac
         shift 2
         ;;
-      --library-dir=*) shift ;;
+      --library-dir=*)
+        [ -n "${1#--library-dir=}" ] || return 1
+        shift
+        ;;
       *) return 1 ;;
     esac
   done

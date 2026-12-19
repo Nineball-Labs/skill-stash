@@ -148,6 +148,9 @@ class LauncherRoutingTests(SandboxCase):
             (["--source", "X"], "/scripts/save-skill.py --source X", ""),
             # --no-color is only stripped on the menu route.
             (["--no-color", "list"], "/scripts/save-skill.py --no-color list", ""),
+            # --library-dir followed by an option is not a menu invocation.
+            (["--library-dir", "--no-color"], "/scripts/save-skill.py --library-dir --no-color", ""),
+            (["--library-dir="], "/scripts/save-skill.py --library-dir=", ""),
         ]
         for args, tail, no_color in cases:
             with self.subTest(args=args):
@@ -168,6 +171,10 @@ class EntryGateTests(unittest.TestCase):
         self.tty_in = FakeIn()
         self.tty_out = FakeOut()
         self.plain = FakeIn(tty=False)
+        # run() sets a private umask; restore the process's own afterwards.
+        umask = os.umask(0)
+        os.umask(umask)
+        self.addCleanup(os.umask, umask)
 
     def test_without_a_terminal_it_refuses_and_never_enters_raw_mode(self):
         err = StringIO()
@@ -231,7 +238,7 @@ class EntryGateTests(unittest.TestCase):
         self.assertEqual(code, 130)
         self.assertEqual(self.tty_out.text, "Cancelled\n")
 
-    def test_no_color_reaches_the_context(self):
+    def run_capturing(self, argv, env):
         captured = {}
         context = mock.MagicMock()
         context.__enter__.return_value = context
@@ -245,9 +252,16 @@ class EntryGateTests(unittest.TestCase):
         with mock.patch.object(self.module, "Terminal", return_value=context), mock.patch.object(
             self.module, "run_menu", side_effect=fake_menu
         ), mock.patch.object(self.module, "size", return_value=(80, 24)):
-            self.module.run(
-                ["--no-color"], self.tty_in, self.tty_out, {"TERM": "xterm", "NO_COLOR": "1"}
-            )
+            self.module.run(argv, self.tty_in, self.tty_out, env)
+        return captured
+
+    def test_no_color_flag_reaches_the_context(self):
+        captured = self.run_capturing(["--no-color"], {"TERM": "xterm"})
+        self.assertTrue(captured["ctx"].no_color)
+        self.assertFalse(captured["theme"].color)
+
+    def test_no_color_env_reaches_the_context(self):
+        captured = self.run_capturing([], {"TERM": "xterm", "NO_COLOR": "1"})
         self.assertTrue(captured["ctx"].no_color)
         self.assertFalse(captured["theme"].color)
 

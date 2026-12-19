@@ -5,7 +5,7 @@ import re
 import unittest
 from unittest import mock
 
-from helpers import add_scripts_path
+from helpers import FakeKeys as _FakeKeys, add_scripts_path
 
 add_scripts_path()
 
@@ -72,14 +72,11 @@ class Stop(Exception):
     """Ends a widget early so its last active frame can be inspected."""
 
 
-class FakeKeys:
-    def __init__(self, *keys):
-        self.keys = list(keys)
+class FakeKeys(_FakeKeys):
+    """Keys that stop the widget when the feed runs out."""
 
-    def read(self):
-        if not self.keys:
-            raise Stop()
-        return self.keys.pop(0)
+    def __init__(self, *keys):
+        super().__init__(*keys, on_empty=Stop)
 
 
 def typed(value: str) -> list[Key]:
@@ -163,13 +160,21 @@ class SelectTests(WidgetCase):
     def test_long_lists_scroll_within_the_injected_height(self):
         options = [f"option-{index}" for index in range(8)]
         with self.assertRaises(Stop):
-            self.select(*[Key("down")] * 4, options=options, height=3)
+            self.select(*[Key("down")] * 4, options=options, height=7)
         shown = [line for line in self.drawn() if "option-" in line]
         self.assertEqual(len(shown), 3)
         self.assertNotIn("option-0", " ".join(shown))
         self.assertIn("option-4", " ".join(shown))
         self.assertIn("↑", " ".join(self.drawn()))
         self.assertIn("↓", " ".join(self.drawn()))
+
+    def test_five_row_terminal_keeps_the_redraw_within_the_screen(self):
+        options = [f"option-{index}" for index in range(8)]
+        with self.assertRaises(Stop):
+            self.select(Key("down"), Key("down"), options=options, height=5)
+        # message + one option + both scroll indicators + closer = 5 rows
+        self.assertEqual(len(self.drawn()), 5)
+        self.assertIn("option-2", " ".join(self.drawn()))
 
     def test_lines_are_clipped_to_the_injected_width(self):
         options = ["a very long option label that cannot possibly fit"]
@@ -186,7 +191,8 @@ class SelectTests(WidgetCase):
         self.assertIn("↓", self.output())
 
     def test_labels_with_line_breaks_or_tabs_stay_one_row(self):
-        self.select(Key("enter"), options=["first\nsecond\tthird"])
+        self.select(Key("enter"), options=["first\r\nsecond\tthird"])
+        # CRLF is one line break: one space, not two.
         self.assertEqual(self.visible(), ["◇  Pick one", "│  first second third", "│"])
 
     def test_caller_text_cannot_smuggle_control_sequences(self):
@@ -274,6 +280,14 @@ class MultiselectTests(WidgetCase):
             self.multiselect(Key("space", " "), Key("down"))
         self.assertIn("◼ alpha", self.output())
         self.assertIn("◻ beta", self.output())
+
+    def test_five_row_terminal_drops_the_optional_hint(self):
+        options = [f"option-{index}" for index in range(8)]
+        with self.assertRaises(Stop):
+            self.multiselect(Key("down"), options=options, height=5)
+        # message + one option + both scroll indicators + closer = 5 rows
+        self.assertEqual(len(self.drawn()), 5)
+        self.assertNotIn("space toggle", " ".join(self.drawn()))
 
 
 class TextTests(WidgetCase):
@@ -417,15 +431,117 @@ class ChromeTests(WidgetCase):
 
     def test_note(self):
         note(self.writer, "two\nlines", title="Title", theme=self.theme)
-        self.assertEqual(self.visible(), ["│  Title", "│  two", "│  lines"])
+        blank = "│" + " " * 9 + "│"
+        self.assertEqual(
+            self.visible(),
+            [
+                "│",
+                "◇  Title ─╮",
+                blank,
+                "│  two    │",
+                "│  lines  │",
+                blank,
+                "├─────────╯",
+            ],
+        )
+
+    def test_note_without_a_title_stays_a_plain_gutter(self):
+        note(self.writer, "two\nlines", theme=self.theme)
+        self.assertEqual(self.visible(), ["│  two", "│  lines"])
+
+    def test_note_box_pads_to_the_widest_line(self):
+        note(self.writer, "a\nlonger", title="T", theme=self.theme)
+        blank = "│" + " " * 9 + "│"
+        self.assertEqual(
+            self.visible(),
+            ["│", "◇  T ─────╮", blank, "│  a      │", "│  longer │", blank, "├─────────╯"],
+        )
 
     def test_note_strips_control_characters_from_title_and_message(self):
         note(self.writer, "two\x1b[5A\nlines\x07", title="Ti\x1b[2Jtle", theme=self.theme)
-        self.assertEqual(self.visible(), ["│  Title", "│  two", "│  lines"])
+        blank = "│" + " " * 9 + "│"
+        self.assertEqual(
+            self.visible(),
+            [
+                "│",
+                "◇  Title ─╮",
+                blank,
+                "│  two    │",
+                "│  lines  │",
+                blank,
+                "├─────────╯",
+            ],
+        )
 
-    def test_summary_renders_the_given_lines(self):
+    def test_chrome_text_cannot_move_the_cursor(self):
+        intro(self.writer, "one\ntwo", self.theme)
+        note(self.writer, "x", title="a\rb", theme=self.theme)
+        outro(self.writer, "c\nd", self.theme)
+        self.assertNotIn("\r", self.output())
+        rows = self.screen()
+        self.assertEqual(rows[0], "┌  one two")
+        self.assertEqual(rows[1], "│")
+        # The intro already ended on a bare bar, so the note has no guide row.
+        self.assertEqual(rows[2], "◇  a b ─╮")
+        self.assertEqual(rows[3], "│" + " " * 7 + "│")
+        self.assertEqual(rows[4], "│  x    │")
+        self.assertEqual(rows[5], "│" + " " * 7 + "│")
+        self.assertEqual(rows[6], "├───────╯")
+        self.assertEqual(rows[-2], "└  c d")
+        self.assertEqual(len(rows), 9)  # 8 rows plus the trailing empty line
+
+    def test_a_settled_prompt_and_a_note_share_one_bare_gutter_row(self):
+        select(FakeKeys(Key("enter")), self.writer, "Pick one", ["alpha"], self.theme)
+        note(self.writer, "body", title="Title", theme=self.theme)
+        visible = self.visible()
+        self.assertEqual(visible.count("│"), 1)
+        self.assertIn("◇  Title ─╮", visible)
+
+    def test_a_long_note_wraps_inside_the_box_at_the_width(self):
+        refused = (
+            "Refused: /tmp/"
+            + "/".join(["very-long-directory-name"] * 8)
+            + "/skills/demo-skill already exists"
+        )
+        for width in (80, 24):
+            with self.subTest(width=width):
+                stream = io.StringIO()
+                writer = Writer(stream)
+                note(writer, refused, title="Refused", theme=self.theme, width=width)
+                rows = [row for row in scrollback(stream.getvalue()) if row]
+                self.assertEqual(rows[0], "│")
+                self.assertIn("╮", rows[1])
+                self.assertTrue(rows[-1].endswith("╯"), rows[-1])
+                for row in rows:
+                    self.assertLessEqual(display_width(row), width, row)
+                content = [
+                    row[3:-2].rstrip()
+                    for row in rows
+                    if row.startswith("│  ") and row.endswith(" │")
+                ]
+                self.assertEqual("".join(content), refused)
+
+    def test_note_ascii_falls_back_through_the_glyph_table(self):
+        note(self.writer, "body", title="Title", theme=Theme(encoding="ascii"))
+        self.output().encode("ascii")
+        blank = "|" + " " * 9 + "|"
+        self.assertEqual(
+            self.visible(), ["|", "o  Title -+", blank, "|  body   |", blank, "+---------+"]
+        )
+
+    def test_summary_renders_the_given_lines_in_the_gutter(self):
         summary(self.writer, ["Saved demo", "Installed 2 files"], self.theme)
-        self.assertEqual(self.visible(), ["Saved demo", "Installed 2 files"])
+        self.assertEqual(self.visible(), ["│  Saved demo", "│  Installed 2 files"])
+
+    def test_summary_wraps_without_dropping_text(self):
+        line = "Saved demo-skill to " + "/very/long/path" * 5 + "/SKILL.md"
+        summary(self.writer, [line], self.theme, width=40)
+        rows = [row for row in self.screen() if row]
+        self.assertGreater(len(rows), 1)
+        self.assertEqual("".join(row[3:] for row in rows), line)
+        for row in rows:
+            self.assertLessEqual(display_width(row), 40, row)
+            self.assertTrue(row.startswith("│  "), row)
 
 
 class EncodingAndColorTests(WidgetCase):
@@ -489,6 +605,7 @@ class EncodingAndColorTests(WidgetCase):
             multiselect(FakeKeys(Key("enter")), writer, "Many", ["a"], theme, required=True)
         text(FakeKeys(Key("enter")), writer, "Name", default="demo", theme=theme)
         confirm(FakeKeys(Key("enter")), writer, "Save?", theme=theme)
+        note(writer, "body", title="Title", theme=theme)
         spinner = Spinner(writer, "Working", theme, clock=FakeClock(0.0, 0.0))
         spinner.start()
         spinner.stop()

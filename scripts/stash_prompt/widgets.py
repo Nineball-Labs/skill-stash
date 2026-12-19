@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from .theme import Theme, clip
+from .theme import Theme, char_width, clip, display_width
 
 
 class Cancel(Exception):
@@ -40,6 +40,7 @@ class Writer:
     def __init__(self, stream, lock=None) -> None:
         self.stream = stream
         self.lock = lock or threading.Lock()
+        self.last_line: str | None = None
 
     def write(self, text: str) -> None:
         with self.lock:
@@ -48,6 +49,7 @@ class Writer:
 
     def line(self, text: str = "") -> None:
         self.write(f"{text}\n")
+        self.last_line = text
 
     def replace_line(self, text: str) -> None:
         """Atomically overwrite the current line; no newline is added."""
@@ -55,6 +57,9 @@ class Writer:
             self.stream.write("\r\x1b[2K")
             self.stream.write(text)
             self.stream.flush()
+        row = text.rstrip("\n")
+        if row:  # empty rows only clear stale lines; they are not the last line
+            self.last_line = row
 
     def move_up(self, count: int) -> None:
         if count:
@@ -63,7 +68,8 @@ class Writer:
 
 def _one_line(text: str) -> str:
     """Collapse tabs and line breaks: one logical line must stay one row."""
-    return text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    # A CRLF pair is one line break, so it becomes one space, not two.
+    return re.sub(r"\r\n?|\n|\t", " ", text)
 
 
 _ANSI_SEQUENCE = re.compile(
@@ -72,14 +78,18 @@ _ANSI_SEQUENCE = re.compile(
 
 
 def _clean(text: str) -> str:
-    """Caller text without control characters or raw escape sequences.
+    """Caller text without control characters, raw escapes or line breaks.
 
     Applied when composing a line, never inside :meth:`_Block._format`: the
     theme's own SGR sequences are added around the cleaned text and must
-    survive.
+    survive. Tabs and line breaks collapse to spaces, so even a direct write
+    (intro, outro, a note title) can never move the cursor to another row.
     """
     text = _ANSI_SEQUENCE.sub("", str(text))
-    return "".join(char for char in text if char in "\t\n\r" or char.isprintable())
+    printable = "".join(
+        char for char in text if char in "\t\n\r" or char.isprintable()
+    )
+    return _one_line(printable)
 
 
 class _Block:
@@ -124,11 +134,34 @@ def _options(options) -> list[Option]:
     return [option if isinstance(option, Option) else Option(str(option)) for option in options]
 
 
-def _window(index: int, count: int, height: int | None) -> tuple[int, int]:
-    if not height or height <= 0 or count <= height:
+def _wrap_display(text: str, limit: int) -> list[str]:
+    """Hard-wrap text at limit display cells; never drops a character."""
+    rows: list[str] = []
+    current: list[str] = []
+    used = 0
+    for char in text:
+        cells = char_width(char)
+        if current and used + cells > limit:
+            rows.append("".join(current))
+            current, used = [], 0
+        current.append(char)
+        used += cells
+    rows.append("".join(current))
+    return rows
+
+
+def _rows(height: int | None, chrome: int) -> int | None:
+    """Option rows that leave room for the prompt's own chrome on screen."""
+    if not height or height <= 0:
+        return None
+    return max(1, height - chrome)
+
+
+def _window(index: int, count: int, rows: int | None) -> tuple[int, int]:
+    if not rows or rows <= 0 or count <= rows:
         return 0, count
-    start = max(0, min(index - height // 2, count - height))
-    return start, start + height
+    start = max(0, min(index - rows // 2, count - rows))
+    return start, start + rows
 
 
 def _move(key, index: int, count: int) -> int | None:
@@ -197,6 +230,44 @@ def outro(
     )
 
 
+def _note_box(theme: Theme, title: str, lines: list[str], width: int | None) -> list[str]:
+    """The boxed note body: ``◇  Title ─╮`` over padded rows, closed by ``├─╯``.
+
+    Content wraps inside the box, so the corners always survive a narrow
+    terminal; the box takes the full width when one is known.
+    """
+    bar = theme.glyph("bar")
+    dash = theme.glyph("dash")
+    prefix = f"{bar}  "
+    suffix = f" {bar}"
+    chrome = display_width(prefix) + display_width(suffix)
+    natural = max([display_width(line) for line in lines] + [display_width(title) + 1, 1])
+    inner = natural if width is None else max(1, width - chrome)
+    wrapped: list[str] = []
+    for line in lines:
+        wrapped.extend(_wrap_display(line, inner))
+    if not wrapped:
+        wrapped = [""]
+    box_width = chrome + inner
+
+    shown_title = clip(title, max(0, inner - 1), theme.glyph("ellipsis"))
+    title_width = display_width(shown_title)
+    blank = f"{prefix}{' ' * inner}{suffix}"
+    rows = [bar]
+    rows.append(
+        f"{theme.glyph('submitted')}  {theme.style('bold', shown_title)} "
+        f"{dash * max(1, inner - title_width)}{theme.glyph('corner-top')}"
+    )
+    rows.append(blank)
+    for line in wrapped:
+        rows.append(f"{prefix}{line}{' ' * (inner - display_width(line))}{suffix}")
+    rows.append(blank)
+    rows.append(
+        f"{theme.glyph('corner-left')}{dash * (box_width - 2)}{theme.glyph('corner-bottom')}"
+    )
+    return rows
+
+
 def note(
     writer: Writer,
     message: str,
@@ -204,20 +275,18 @@ def note(
     theme: Theme | None = None,
     width: int | None = None,
 ) -> None:
-    """Write an informational note in the gutter."""
+    """Write an informational note in the gutter, boxed when it has a title."""
     theme = _theme(theme)
+    lines = [_clean(line) for line in str(message).splitlines() or [""]]
     if title:
-        writer.line(
-            clip(
-                f"{theme.glyph('bar')}  {theme.style('bold', _clean(title))}",
-                width,
-                theme.glyph("ellipsis"),
-            )
-        )
-    for line in str(message).splitlines() or [""]:
-        writer.line(
-            clip(f"{theme.glyph('bar')}  {_clean(line)}", width, theme.glyph("ellipsis"))
-        )
+        rows = _note_box(theme, _clean(title), lines, width)
+        # A prompt that just settled already ends on a bare gutter row.
+        if writer.last_line is not None and writer.last_line.endswith(theme.glyph("bar")):
+            rows = rows[1:]
+    else:
+        rows = [f"{theme.glyph('bar')}  {line}" for line in lines]
+    for row in rows:
+        writer.line(clip(row, width, theme.glyph("ellipsis")))
 
 
 def select(
@@ -240,7 +309,7 @@ def select(
 
     def render() -> None:
         lines = [_active(theme, message)]
-        start, end = _window(index, len(options), height)
+        start, end = _window(index, len(options), _rows(height, 4))
         if start > 0:
             lines.append(f"{theme.glyph('bar')}  {theme.style('dim', theme.glyph('arrow-up'))}")
         for position in range(start, end):
@@ -294,7 +363,7 @@ def multiselect(
 
     def render() -> None:
         lines = [_active(theme, message)]
-        start, end = _window(index, len(options), height)
+        start, end = _window(index, len(options), _rows(height, 4))
         if start > 0:
             lines.append(f"{theme.glyph('bar')}  {theme.style('dim', theme.glyph('arrow-up'))}")
         for position in range(start, end):
@@ -307,10 +376,17 @@ def multiselect(
             if hint is None
             else hint
         )
+        # The hint and warning are optional: drop them rather than overflow a
+        # short terminal and desync the in-place redraw (the closer still fits).
+        extras = []
         if shown_hint:
-            lines.append(f"{theme.glyph('bar')}  {theme.style('dim', _clean(shown_hint))}")
+            extras.append(f"{theme.glyph('bar')}  {theme.style('dim', _clean(shown_hint))}")
         if warning:
-            lines.append(f"{theme.glyph('bar')}  {theme.style('yellow', _clean(warning))}")
+            extras.append(f"{theme.glyph('bar')}  {theme.style('yellow', _clean(warning))}")
+        for extra in extras:
+            if height is not None and len(lines) + 2 > height:
+                break
+            lines.append(extra)
         lines.append(theme.glyph("outro"))
         block.draw(lines)
 
@@ -543,10 +619,19 @@ def summary(
     theme: Theme | None = None,
     width: int | None = None,
 ) -> None:
-    """Write the given summary lines, clipped to the width."""
+    """Write summary lines in the gutter, hard-wrapped at the width.
+
+    Wrapping never drops characters: a long saved path continues on the next
+    gutter row instead of being clipped away.
+    """
     theme = _theme(theme)
+    prefix = f"{theme.glyph('bar')}  "
+    limit = None if width is None else width - display_width(prefix)
     for line in lines:
-        writer.line(clip(_one_line(_clean(line)), width, theme.glyph("ellipsis")))
+        text = _clean(line)
+        rows = _wrap_display(text, limit) if limit and limit > 0 else [text]
+        for row in rows:
+            writer.line(f"{prefix}{row}")
 
 
 __all__ = [

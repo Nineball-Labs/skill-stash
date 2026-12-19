@@ -29,6 +29,10 @@ GLYPHS = {
     "arrow-up": "↑",
     "arrow-down": "↓",
     "separator": "·",
+    "dash": "─",
+    "corner-top": "╮",
+    "corner-left": "├",
+    "corner-bottom": "╯",
 }
 
 ASCII_GLYPHS = {
@@ -49,6 +53,10 @@ ASCII_GLYPHS = {
     "arrow-up": "^",
     "arrow-down": "v",
     "separator": "-",
+    "dash": "-",
+    "corner-top": "+",
+    "corner-left": "+",
+    "corner-bottom": "+",
 }
 
 SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"

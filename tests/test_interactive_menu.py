@@ -8,6 +8,7 @@ from helpers import add_scripts_path
 
 add_scripts_path()
 
+from stash_flows import save, settings  # noqa: E402
 from stash_flows.menu import (  # noqa: E402
     Context,
     Entry,
@@ -42,6 +43,8 @@ class FakePrompter:
         self.outros = []
         self.notes = []
         self.lines = []
+        self.last_line = None
+        self.theme = Theme()
         self.writer = self
 
     def intro(self, title="stash-skill"):
@@ -62,6 +65,7 @@ class FakePrompter:
 
     def line(self, text=""):
         self.lines.append(text)
+        self.last_line = text
 
 
 class FakeKeys:
@@ -85,12 +89,18 @@ class RegistryTests(unittest.TestCase):
     def test_placeholders_note_that_they_are_not_available_yet(self):
         prompt = FakePrompter()
         ctx = Context(library=Path("/tmp/library"))
+        landed = ("Quit", "Save a skill", "Import settings")
         for entry in default_entries():
-            if entry.label == "Quit":
+            if entry.label in landed:
                 continue
             with self.subTest(entry=entry.label):
                 self.assertEqual(entry.flow(prompt, ctx), 0)
                 self.assertEqual(prompt.notes[-1], (entry.label, "not available yet"))
+
+    def test_save_and_import_flows_are_registered(self):
+        flows = {entry.label: entry.flow for entry in default_entries()}
+        self.assertIs(flows["Save a skill"], save.flow)
+        self.assertIs(flows["Import settings"], settings.flow)
 
     def test_placeholder_returns_a_fresh_flow(self):
         first, second = placeholder("Save a skill"), placeholder("Save a skill")
@@ -118,6 +128,17 @@ class MenuLoopTests(unittest.TestCase):
         self.assertEqual(prompt.outros, ["Bye"])
         self.assertIn("", prompt.lines)  # blank gutter line after the flow
         self.assertEqual(len(prompt.options), 2)  # the menu was shown again
+
+    def test_no_blank_line_after_a_flow_that_ends_on_a_gutter(self):
+        def flow(prompt, ctx):
+            prompt.writer.line("│")
+            return 0
+
+        self.entries[0].flow = flow
+        prompt = FakePrompter(0, self.quit)
+        self.assertEqual(run_menu(prompt, self.ctx, self.entries), 0)
+        # The flow's own gutter line separates its output from the menu.
+        self.assertEqual(prompt.lines, ["│"])
 
     def test_quit_exits_zero(self):
         prompt = FakePrompter(self.quit)

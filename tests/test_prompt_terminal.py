@@ -118,6 +118,8 @@ class TerminalTests(unittest.TestCase):
             self.setcbreak.reset_mock()
             with term.suspend():
                 term.__exit__(None, None, None)  # the terminal goes away mid-suspend
+                self.assertEqual(term._suspend_depth, 0)  # __exit__ resets the depth
+            # The suspend's finally must clamp at zero, not go to -1.
             self.assertEqual(term._suspend_depth, 0)
             self.setcbreak.assert_not_called()
 
