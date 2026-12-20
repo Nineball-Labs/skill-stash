@@ -1,7 +1,8 @@
 """The Prompter façade the flows use.
 
 It holds the key source, the writer and the theme, and delegates every
-component to :mod:`stash_prompt.widgets`; it records nothing itself.
+component to :mod:`stash_prompt.widgets`; the only thing it records itself is
+how many interactive widgets it showed (``asked``).
 """
 
 from __future__ import annotations
@@ -36,6 +37,10 @@ class Prompter:
             height = lines if height is None else height
         self.width = width
         self.height = height
+        # Interactive widgets shown, so a flow that only printed notes can be
+        # told apart from one that asked something. Output-only calls
+        # (note, summary, intro, outro, spinner) never count.
+        self.asked = 0
 
     @classmethod
     def from_terminal(
@@ -82,6 +87,7 @@ class Prompter:
         default: int = 0,
         height: int | None = None,
     ) -> int:
+        self.asked += 1
         return widgets.select(
             self.keys,
             self.writer,
@@ -102,6 +108,7 @@ class Prompter:
         hint: str | None = None,
         checked=(),
     ) -> list[int]:
+        self.asked += 1
         return widgets.multiselect(
             self.keys,
             self.writer,
@@ -121,6 +128,7 @@ class Prompter:
         default: str = "",
         placeholder: str | None = None,
     ) -> str:
+        self.asked += 1
         return widgets.text(
             self.keys,
             self.writer,
@@ -132,6 +140,7 @@ class Prompter:
         )
 
     def confirm(self, message: str, default: bool = False) -> bool:
+        self.asked += 1
         return widgets.confirm(
             self.keys, self.writer, message, default, self.theme, self.width
         )

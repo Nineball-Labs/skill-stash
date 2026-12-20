@@ -69,8 +69,9 @@ def route(prompt, argv, parser, choose, accept=None):
     """Probe argv, resolve the library, then call ``choose(ctx, probed)``.
 
     ``accept`` may veto the probe before anything is resolved or shown.
-    Returns None when the probe cannot be honored (the caller reprints the
-    original error), 1 after a library refusal, or choose's exit code.
+    Returns None when the probe cannot be honored or the flow asked nothing
+    (the caller reprints the original error), 1 after a library refusal, or
+    choose's exit code.
     """
     probed = probe(parser, argv)
     if probed is None or (accept is not None and not accept(probed)):
@@ -78,7 +79,13 @@ def route(prompt, argv, parser, choose, accept=None):
     ctx = context(getattr(probed, "library_dir", None), prompt)
     if ctx is None:
         return 1
-    return choose(ctx, probed)
+    result = choose(ctx, probed)
+    if not prompt.asked:
+        # Nothing was asked (an empty library or catalog, a named item that is
+        # gone): the flow only printed notes, so the original usage error is
+        # the honest outcome, not its exit code.
+        return None
+    return result
 
 
 def context(library_dir, prompt=None):
@@ -108,9 +115,9 @@ def run(error, argv, flow) -> int:
     """Offer flow for a missing argument on a terminal; else reprint error.
 
     ``flow(prompt, argv)`` returns the session's exit code, or None when argv
-    holds something the flow cannot honor (the original error is reprinted).
-    Esc reprints the error and returns 2; Ctrl-C prints ``Cancelled`` and
-    returns 130. Closed stdio counts as no terminal.
+    holds something the flow cannot honor or the flow asked nothing (the
+    original error is reprinted). Esc reprints the error and returns 2; Ctrl-C
+    prints ``Cancelled`` and returns 130. Closed stdio counts as no terminal.
     """
     if (
         not is_missing_required(error)

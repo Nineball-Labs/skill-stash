@@ -204,6 +204,36 @@ class MissingArgsTests(SandboxCase):
         self.assertIn("the following arguments are required: name", err)
         self.assertEqual(prompt.questions, [])
 
+    def test_an_empty_preset_catalog_install_reprints_the_usage_error(self):
+        # The flow only printed "No presets yet": with nothing asked, the
+        # original argparse error (not the flow's exit code) is the outcome.
+        prompt = FlowPrompter()
+        code, _, err = self.call(
+            PRESET, ["install", "--library-dir", str(self.lib)], prompt
+        )
+        self.assertEqual(prompt.asked, 0)
+        self.assertEqual(prompt.notes, [("Presets", "No presets yet")])
+        self.assertEqual(code, 2)
+        self.assertEqual(err, self.preset("install", "--library-dir", str(self.lib)).err)
+
+    def test_an_empty_preset_catalog_show_reprints_the_usage_error(self):
+        prompt = FlowPrompter()
+        code, _, err = self.call(PRESET, ["show", "--library-dir", str(self.lib)], prompt)
+        self.assertEqual(prompt.asked, 0)
+        self.assertEqual(prompt.notes, [("Presets", "No presets yet")])
+        self.assertEqual(code, 2)
+        self.assertEqual(err, self.preset("show", "--library-dir", str(self.lib)).err)
+
+    def test_an_empty_library_remove_reprints_the_usage_error(self):
+        prompt = FlowPrompter()
+        code, _, err = self.call(
+            LIBRARY, ["remove", "--library-dir", str(self.lib)], prompt
+        )
+        self.assertEqual(prompt.asked, 0)
+        self.assertEqual(prompt.notes, [("Library", LIBRARY.EMPTY_LIBRARY)])
+        self.assertEqual(code, 2)
+        self.assertEqual(err, self.library_cmd("remove", "--library-dir", str(self.lib)).err)
+
     def test_a_top_level_library_option_keeps_the_cli_error(self):
         # --library-dir belongs to the subcommands: before one, its value is
         # not the command, so no flow may open (it used to open the submenu

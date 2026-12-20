@@ -168,6 +168,15 @@ class FlowPrompter:
         self.summaries: list[str] = []
         self.spinners: list[tuple[str, FakeSpinner]] = []
 
+    @property
+    def asked(self) -> int:
+        """Interactive widgets shown, like the real Prompter's counter.
+
+        ``questions`` records exactly the widgets that ask (text, multiselect,
+        select, confirm); notes, summaries and spinners are output only.
+        """
+        return len(self.questions)
+
     def text(self, message, default="", placeholder=None):
         self.questions.append(("text", message))
         answer = self.texts.pop(0)
