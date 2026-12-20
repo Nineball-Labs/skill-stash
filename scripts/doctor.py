@@ -34,9 +34,12 @@ LEVELS = ("ok", "info", "warn", "error")
 class Report:
     def __init__(self) -> None:
         self.lines: dict[str, list[str]] = {level: [] for level in LEVELS}
+        # Parallel to lines: what each message is about, so callers can act on it.
+        self.refs: dict[str, list[dict | None]] = {level: [] for level in LEVELS}
 
-    def add(self, level: str, message: str) -> None:
+    def add(self, level: str, message: str, ref: dict | None = None) -> None:
         self.lines[level].append(message)
+        self.refs[level].append(ref)
 
     def errors(self) -> int:
         return len(self.lines["error"])
@@ -83,18 +86,21 @@ def check_skills(catalog: dict, library: Path, report: Report) -> None:
         name = item.get("name")
         raw = library / item["path"] if isinstance(item.get("path"), str) else None
         if not isinstance(name, str):
-            report.add("error", "a skill catalog entry has no name")
+            report.add("error", "a skill catalog entry has no name", {"kind": "skill"})
             continue
         if raw is None:
-            report.add("error", f"skill {name!r}: catalog entry has no path")
+            report.add("error", f"skill {name!r}: catalog entry has no path", {"kind": "skill", "name": name})
         elif raw.is_symlink():
-            report.add("error", f"skill {name!r}: saved path is a symlink: {display(raw, library)}")
+            report.add("error", f"skill {name!r}: saved path is a symlink: {display(raw, library)}",
+                       {"kind": "skill", "name": name})
         elif not inside(raw, library):
-            report.add("error", f"skill {name!r}: saved path is outside the library: {raw}")
+            report.add("error", f"skill {name!r}: saved path is outside the library: {raw}",
+                       {"kind": "skill", "name": name})
         elif not raw.is_dir():
-            report.add("error", f"skill {name!r}: saved files are missing: {display(raw, library)}")
+            report.add("error", f"skill {name!r}: saved files are missing: {display(raw, library)}",
+                       {"kind": "skill", "name": name})
         elif not (raw / "SKILL.md").is_file():
-            report.add("error", f"skill {name!r}: saved skill has no SKILL.md")
+            report.add("error", f"skill {name!r}: saved skill has no SKILL.md", {"kind": "skill", "name": name})
         else:
             healthy += 1
     if catalog["skills"]:
@@ -107,26 +113,31 @@ def check_settings(catalog: dict, library: Path, report: Report) -> None:
         name = item.get("name")
         raw = library / item["path"] if isinstance(item.get("path"), str) else None
         if not isinstance(name, str):
-            report.add("error", "a settings catalog entry has no name")
+            report.add("error", "a settings catalog entry has no name", {"kind": "setting"})
             continue
         if raw is None:
-            report.add("error", f"setting {name!r}: catalog entry has no path")
+            report.add("error", f"setting {name!r}: catalog entry has no path", {"kind": "setting", "name": name})
         elif raw.is_symlink():
-            report.add("error", f"setting {name!r}: saved path is a symlink: {display(raw, library)}")
+            report.add("error", f"setting {name!r}: saved path is a symlink: {display(raw, library)}",
+                       {"kind": "setting", "name": name})
         elif not inside(raw, library):
-            report.add("error", f"setting {name!r}: saved path is outside the library: {raw}")
+            report.add("error", f"setting {name!r}: saved path is outside the library: {raw}",
+                       {"kind": "setting", "name": name})
         elif not raw.is_file():
-            report.add("error", f"setting {name!r}: saved file is missing: {display(raw, library)}")
+            report.add("error", f"setting {name!r}: saved file is missing: {display(raw, library)}",
+                       {"kind": "setting", "name": name})
         else:
             healthy += 1
             try:
                 json.loads(raw.read_text())
             except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
-                report.add("warn", f"setting {name!r}: saved file is not valid JSON")
+                report.add("warn", f"setting {name!r}: saved file is not valid JSON",
+                           {"kind": "setting", "name": name})
         if raw is not None and raw.is_file():
             mode = raw.stat().st_mode
             if mode & 0o077:
-                report.add("warn", f"setting {name!r}: readable by group/others: {display(raw, library)}")
+                report.add("warn", f"setting {name!r}: readable by group/others: {display(raw, library)}",
+                           {"kind": "setting", "name": name})
     if catalog["assets"]:
         report.add("ok", f"{healthy} of {len(catalog['assets'])} saved setting(s) are present")
 
@@ -137,10 +148,12 @@ def check_names(catalog: dict, report: Report) -> None:
         found = [item["name"] for item in catalog[key] if isinstance(item.get("name"), str)]
         names[kind] = set(found)
         for duplicate in sorted({name for name in found if found.count(name) > 1}):
-            report.add("error", f"duplicate {kind} name in the catalog: {duplicate!r}")
+            report.add("error", f"duplicate {kind} name in the catalog: {duplicate!r}",
+                           {"kind": kind, "name": duplicate})
     shared = sorted(names["skill"] & names["setting"])
     for name in shared:
-        report.add("info", f"{name!r} is saved as both a skill and a setting; show/remove need --kind")
+        report.add("info", f"{name!r} is saved as both a skill and a setting; show/remove need --kind",
+                       {"name": name})
 
 
 def check_presets(catalog: dict, report: Report) -> None:
@@ -150,17 +163,21 @@ def check_presets(catalog: dict, report: Report) -> None:
         name = preset["name"]
         for member in preset.get("skills", []):
             if member not in skill_names:
-                report.add("error", f"preset {name!r} references a missing skill: {member!r}")
+                report.add("error", f"preset {name!r} references a missing skill: {member!r}",
+                           {"preset": name, "kind": "skill", "name": member})
         for member in preset.get("settings", []):
             if member not in asset_names:
-                report.add("error", f"preset {name!r} references a missing setting: {member!r}")
+                report.add("error", f"preset {name!r} references a missing setting: {member!r}",
+                           {"preset": name, "kind": "setting", "name": member})
         for install in preset.get("installs", []):
             skills_to = install.get("skills_to")
             if skills_to and not common.expand_home(skills_to).is_dir():
-                report.add("warn", f"preset {name!r}: recorded install is gone: {skills_to}")
+                report.add("warn", f"preset {name!r}: recorded install is gone: {skills_to}",
+                               {"preset": name})
             for setting in install.get("settings", []):
                 if not common.expand_home(setting).exists():
-                    report.add("warn", f"preset {name!r}: installed setting is gone: {setting}")
+                    report.add("warn", f"preset {name!r}: installed setting is gone: {setting}",
+                                   {"preset": name})
     if catalog["presets"]:
         report.add("ok", f"{len(catalog['presets'])} preset(s) checked")
 
@@ -230,13 +247,9 @@ def check_checkout(report: Report) -> None:
 # ---- main -----------------------------------------------------------------
 
 
-def run(args: argparse.Namespace) -> int:
+def build_report(library: Path) -> Report:
+    """Every check, as the `doctor` command reports it."""
     report = Report()
-    try:
-        library = common.resolve_library_dir(args.library_dir)
-    except ValueError as error:
-        print(f"Refused: {error}", file=sys.stderr)
-        return 1
     if not library.is_dir():
         report.add("ok", f"no library at {library} yet; nothing to check")
     else:
@@ -252,7 +265,16 @@ def run(args: argparse.Namespace) -> int:
             check_permissions(library, report)
     check_install(report)
     check_checkout(report)
+    return report
 
+
+def run(args: argparse.Namespace) -> int:
+    try:
+        library = common.resolve_library_dir(args.library_dir)
+    except ValueError as error:
+        print(f"Refused: {error}", file=sys.stderr)
+        return 1
+    report = build_report(library)
     if args.json:
         print(json.dumps(report.as_dict(), indent=2, sort_keys=True))
     else:

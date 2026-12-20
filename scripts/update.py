@@ -29,6 +29,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
+from stash_results import Line  # noqa: E402
 
 CHECK_INTERVAL = 24 * 60 * 60
 FAILURE_INTERVAL = 60 * 60
@@ -209,84 +210,147 @@ def notify() -> None:
 # ---- explicit check and update --------------------------------------------
 
 
-def report_state(state: dict) -> None:
+def state_lines(state: dict) -> list[Line]:
+    """The report about the current state, as stdout lines."""
     message = summarize(state)
     if message:
-        print(f"{NOTICE_PREFIX} {message}")
-    else:
-        extra = f" ({state['ahead']} commit(s) ahead)" if state["ahead"] else ""
-        print(f"{NOTICE_PREFIX} up to date: branch {state['branch']} at {state['target']}{extra}.")
+        return [Line("ok", f"{NOTICE_PREFIX} {message}")]
+    extra = f" ({state['ahead']} commit(s) ahead)" if state["ahead"] else ""
+    return [Line("ok", f"{NOTICE_PREFIX} up to date: branch {state['branch']} at {state['target']}{extra}.")]
 
 
-def prepare(root: Path, branch: str | None) -> tuple[dict | None, int]:
-    """Fetch and assess; (None, exit code) after explaining why when there is nothing to act on."""
+def remote_branches(root: Path) -> list[str]:
+    """Every remote-tracking branch, for the "no remote branch" hint."""
+    return (output(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes") or "").splitlines()
+
+
+def check_lines(root: Path, branch: str | None = None) -> tuple[int, list[Line]]:
+    """Report whether an update is available; change nothing but remote refs."""
     if not is_checkout(root):
-        print(f"{NOTICE_PREFIX} {root} is not a git checkout; there is nothing to update.")
-        return None, 0
+        return 0, [Line("ok", f"{NOTICE_PREFIX} {root} is not a git checkout; there is nothing to update.")]
     fetch(root, timeout=30)
     state = assess(root, branch)
     if state["branch"] is None:
-        print(f"{NOTICE_PREFIX} the checkout is on a detached HEAD; switch to a branch first.")
-        return None, 1
+        return 1, [Line("warn", f"{NOTICE_PREFIX} the checkout is on a detached HEAD; switch to a branch first.")]
     if state["target"] is None:
         if state["explicit"]:
-            available = (output(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes") or "").splitlines()
-            print(f"{NOTICE_PREFIX} no remote branch {branch!r}; known: {', '.join(available) or 'none'}.")
-            return None, 1
-        print(f"{NOTICE_PREFIX} branch {state['branch']} has no upstream and there is no origin default branch.")
-        return None, 0
-    return state, 0
+            return 1, [
+                Line(
+                    "ok",
+                    f"{NOTICE_PREFIX} no remote branch {branch!r}; known: "
+                    f"{', '.join(remote_branches(root)) or 'none'}.",
+                )
+            ]
+        return 0, [
+            Line(
+                "ok",
+                f"{NOTICE_PREFIX} branch {state['branch']} has no upstream and there is no origin default branch.",
+            )
+        ]
+    lines = state_lines(state)
+    if state["upstream"] is None and state["behind"] and not state["explicit"]:
+        lines.append(
+            Line(
+                "ok",
+                f"  To update: git -C {root} switch {state['target'].split('/', 1)[-1]} && git -C {root} pull --ff-only",
+            )
+        )
+    return 0, lines
 
 
-def describe(root: Path, branch: str | None = None) -> int:
-    """Report whether an update is available; change nothing but remote refs."""
-    state, code = prepare(root, branch)
-    if state is None:
-        return code
-    report_state(state)
-    if state["behind"] and state["upstream"] is None and not state["explicit"]:
-        print(f"  To update: git -C {root} switch {state['target'].split('/', 1)[-1]} && git -C {root} pull --ff-only")
-    return 0
-
-
-def update(root: Path, branch: str | None = None) -> int:
+def apply_lines(root: Path, branch: str | None = None) -> tuple[int, list[Line]]:
     """Fast-forward the checkout to its upstream or a named branch when that is safe."""
-    state, code = prepare(root, branch)
-    if state is None:
-        return code
+    if not is_checkout(root):
+        return 0, [Line("ok", f"{NOTICE_PREFIX} {root} is not a git checkout; there is nothing to update.")]
+    fetch(root, timeout=30)
+    state = assess(root, branch)
+    if state["branch"] is None:
+        return 1, [Line("warn", f"{NOTICE_PREFIX} the checkout is on a detached HEAD; switch to a branch first.")]
+    if state["target"] is None:
+        if state["explicit"]:
+            return 1, [
+                Line(
+                    "ok",
+                    f"{NOTICE_PREFIX} no remote branch {branch!r}; known: "
+                    f"{', '.join(remote_branches(root)) or 'none'}.",
+                )
+            ]
+        return 0, [
+            Line(
+                "ok",
+                f"{NOTICE_PREFIX} branch {state['branch']} has no upstream and there is no origin default branch.",
+            )
+        ]
     if state["behind"] == 0:
-        report_state(state)
-        print(f"{NOTICE_PREFIX} nothing to update.")
-        return 0
-    report_state(state)
+        return 0, state_lines(state) + [Line("ok", f"{NOTICE_PREFIX} nothing to update.")]
+    lines = state_lines(state)
     if state["upstream"] is None and not state["explicit"]:
-        print(f"{NOTICE_PREFIX} branch {state['branch']} has no upstream to pull from; not changing it.")
-        print(f"  Suggested: git -C {root} switch {state['target'].split('/', 1)[-1]} && git -C {root} pull --ff-only")
-        return 1
+        lines.append(
+            Line(
+                "ok",
+                f"{NOTICE_PREFIX} branch {state['branch']} has no upstream to pull from; not changing it.",
+            )
+        )
+        lines.append(
+            Line(
+                "ok",
+                f"  Suggested: git -C {root} switch {state['target'].split('/', 1)[-1]} && git -C {root} pull --ff-only",
+            )
+        )
+        return 1, lines
     if state["ahead"]:
-        print(f"{NOTICE_PREFIX} branch {state['branch']} has local commits not on {state['target']}; not updating.")
-        print("  Rebase or merge it yourself when you are ready.")
-        return 1
+        lines.append(
+            Line(
+                "ok",
+                f"{NOTICE_PREFIX} branch {state['branch']} has local commits not on {state['target']}; not updating.",
+            )
+        )
+        lines.append(Line("ok", "  Rebase or merge it yourself when you are ready."))
+        return 1, lines
     dirty = output(root, "status", "--porcelain", "--untracked-files=no")
     if dirty is None:
-        print(f"{NOTICE_PREFIX} could not read the working tree state.", file=sys.stderr)
-        return 1
+        lines.append(Line("error", f"{NOTICE_PREFIX} could not read the working tree state."))
+        return 1, lines
     if dirty:
-        print(f"{NOTICE_PREFIX} the working tree has uncommitted changes; commit or stash them first:")
-        for line in dirty.splitlines():
-            print(f"  {line}")
-        return 1
+        lines.append(
+            Line(
+                "ok",
+                f"{NOTICE_PREFIX} the working tree has uncommitted changes; commit or stash them first:",
+            )
+        )
+        lines += [Line("ok", f"  {line}") for line in dirty.splitlines()]
+        return 1, lines
     if state["explicit"]:
         done = git(root, "merge", "--quiet", "--ff-only", state["target"], timeout=PULL_TIMEOUT)
     else:
         done = git(root, "pull", "--quiet", "--ff-only", timeout=PULL_TIMEOUT)
     if done is None or done.returncode != 0:
         detail = (done.stderr or done.stdout).strip() if done else "git did not run"
-        print(f"{NOTICE_PREFIX} fast-forward failed: {detail}", file=sys.stderr)
-        return 1
+        lines.append(Line("error", f"{NOTICE_PREFIX} fast-forward failed: {detail}"))
+        return 1, lines
     head = output(root, "log", "-1", "--oneline") or ""
-    print(f"{NOTICE_PREFIX} updated branch {state['branch']} to {state['target']}: {head}")
-    return 0
+    lines.append(Line("ok", f"{NOTICE_PREFIX} updated branch {state['branch']} to {state['target']}: {head}"))
+    return 0, lines
+
+
+def print_lines(lines: list[Line]) -> None:
+    """Print lines to the streams the CLI has always used."""
+    for line in lines:
+        print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
+
+
+def describe(root: Path, branch: str | None = None) -> int:
+    """Report whether an update is available; change nothing but remote refs."""
+    code, lines = check_lines(root, branch)
+    print_lines(lines)
+    return code
+
+
+def update(root: Path, branch: str | None = None) -> int:
+    """Fast-forward the checkout to its upstream or a named branch when that is safe."""
+    code, lines = apply_lines(root, branch)
+    print_lines(lines)
+    return code
 
 
 def main() -> int:

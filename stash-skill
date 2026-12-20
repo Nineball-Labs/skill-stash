@@ -35,6 +35,44 @@ if [ "${1:-}" != "update" ]; then
   python3 -B "$ROOT/scripts/update.py" --notify || true
 fi
 
+# True when the arguments are only the menu's own options: --no-color and
+# --library-dir DIR (or --library-dir=DIR), in any order, and nothing else.
+menu_args_ok() {
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --no-color) shift ;;
+      --library-dir)
+        [ "$#" -ge 2 ] || return 1
+        case $2 in -*) return 1 ;; esac
+        shift 2
+        ;;
+      --library-dir=*)
+        [ -n "${1#--library-dir=}" ] || return 1
+        shift
+        ;;
+      *) return 1 ;;
+    esac
+  done
+  return 0
+}
+
+# Bare invocation on a real terminal: open the menu. --no-color is turned into
+# NO_COLOR here only on this route; any other invocation (and every non-TTY)
+# dispatches exactly as before, untouched.
+if menu_args_ok "$@" && [ -t 0 ] && [ -t 1 ] && [ -n "${TERM:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+  count=$#
+  while [ "$count" -gt 0 ]; do
+    arg=$1
+    shift
+    count=$((count - 1))
+    case $arg in
+      --no-color) NO_COLOR=1; export NO_COLOR ;;
+      *) set -- "$@" "$arg" ;;
+    esac
+  done
+  exec python3 -B "$ROOT/scripts/stash_interactive.py" "$@"
+fi
+
 case "${1:-}" in
   update)
     shift

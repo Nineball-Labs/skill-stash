@@ -546,9 +546,9 @@ def plan_claude_import(target: Path, notes: list[str]) -> str | None:
     return text + ("\n" if text else "") + CLAUDE_IMPORT + "\n"
 
 
-def plan_full(args: argparse.Namespace, target: Path, library: Path, roles: list[dict],
-              profile: dict[str, str], models: dict[str, str], notes: list[str],
-              extra: dict[str, str] | None = None,
+def plan_full(target: Path, library: Path, roles: list[dict], profile: dict[str, str],
+              models: dict[str, str], notes: list[str], force: bool = False,
+              no_claude: bool = False, extra: dict[str, str] | None = None,
               with_project_config: bool = True) -> dict[Path, str]:
     values = base_values(profile, roles, models, extra)
     generated: dict[Path, str] = {
@@ -569,7 +569,7 @@ def plan_full(args: argparse.Namespace, target: Path, library: Path, roles: list
             raise SetupError(f"a directory is in the way: {relative}")
         if read_text(path) != text:
             conflicts.append(str(relative))
-    if conflicts and not args.force:
+    if conflicts and not force:
         raise SetupError(
             "these files already exist and differ (use --force to replace them, "
             "or --models to change only models):\n" + "\n".join(f"  {c}" for c in conflicts)
@@ -577,7 +577,7 @@ def plan_full(args: argparse.Namespace, target: Path, library: Path, roles: list
 
     if with_project_config:
         merged = {OPENCODE_CONFIG: plan_opencode_config(target, notes)}
-        if not args.no_claude:
+        if not no_claude:
             merged[CLAUDE_FILE] = plan_claude_import(target, notes)
         generated.update({relative: text for relative, text in merged.items() if text is not None})
     return generated
@@ -759,6 +759,38 @@ def install_global(global_dir: Path, state: Path, roles: list[dict], notes: list
 # ---- main -----------------------------------------------------------------
 
 
+def build_plan(target: Path, library: Path, roles: list[dict], profile: dict[str, str],
+               models: dict[str, str], models_only: bool, force: bool,
+               no_claude: bool, roles_only: bool = False,
+               extra: dict[str, str] | None = None,
+               with_project_config: bool = True) -> tuple[dict[Path, str], list[str]]:
+    """The files to write and the notes to print, without writing anything."""
+    notes: list[str] = []
+    if roles_only:
+        planned = plan_roles_only(target, library, roles, profile, models, extra)
+    elif models_only:
+        planned = plan_models(target, library, roles, profile, models, extra)
+    else:
+        planned = plan_full(target, library, roles, profile, models, notes, force, no_claude,
+                            extra, with_project_config)
+    return planned, notes
+
+
+def write_plan(target: Path, changes: dict[Path, str]) -> tuple[list[Path], OSError | None]:
+    """Write the changed files; returns what was written and the error that stopped it."""
+    written: list[Path] = []
+    try:
+        for relative, text in changes.items():
+            path = target / relative
+            if path.is_symlink():
+                path.unlink()
+            common.write_private_file(path, text.encode("utf-8"), 0o644)
+            written.append(relative)
+    except OSError as error:
+        return written, error
+    return written, None
+
+
 def run(args: argparse.Namespace) -> int:
     try:
         library = common.resolve_library_dir(args.library_dir)
@@ -850,13 +882,11 @@ def run(args: argparse.Namespace) -> int:
         )
     check_values(profile, models)
 
-    if args.roles_only:
-        planned = plan_roles_only(target, library, roles, profile, models, extra)
-    elif args.models:
-        planned = plan_models(target, library, roles, profile, models, extra)
-    else:
-        planned = plan_full(args, target, library, roles, profile, models, notes, extra,
-                            with_project_config=not args.global_install)
+    planned, notes = build_plan(
+        target, library, roles, profile, models, args.models, args.force, args.no_claude,
+        roles_only=args.roles_only, extra=extra,
+        with_project_config=not args.global_install,
+    )
     changes = {rel: text for rel, text in planned.items() if read_text(target / rel) != text}
 
     if interactive:
@@ -897,8 +927,8 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
+def build_parser() -> argparse.ArgumentParser:
+    parser = common.Parser(
         prog="stash-skill setup",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -927,7 +957,67 @@ def main() -> int:
     parser.add_argument("--from", dest="from_setup", metavar="NAME",
                         help="start from a saved setup's profile and models")
     common.add_library_argument(parser)
-    args = parser.parse_args()
+    return parser
+
+
+def _probe_parser() -> argparse.ArgumentParser:
+    """A permissive view of argv: every value optional, at its default."""
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("project", nargs="?")
+    probe.add_argument("--models", action="store_true")
+    probe.add_argument("--detect", action="store_true")
+    probe.add_argument("--set", action="append", default=[])
+    probe.add_argument("--model", action="append", default=[])
+    probe.add_argument("--yes", action="store_true")
+    probe.add_argument("--force", action="store_true")
+    probe.add_argument("--no-claude", action="store_true")
+    common.add_library_argument(probe)
+    return probe
+
+
+def _flow_can_honor(probed: argparse.Namespace) -> bool:
+    """Whether the setup flow can handle argv: it asks its own questions otherwise."""
+    return not (probed.models or probed.detect or probed.set or probed.model
+                or probed.yes or probed.force or probed.no_claude)
+
+
+def _prompt(prompt, argv):
+    """Run the setup flow for a missing project directory; None keeps the error."""
+    from stash_prompt import usage
+    from stash_flows import setup as setup_flow
+
+    def choose(ctx, probed):
+        if not _flow_can_honor(probed):
+            return None  # the flow asks its own questions: keep the CLI error
+        return setup_flow.flow(prompt, ctx)
+
+    return usage.route(prompt, argv, _probe_parser(), choose)
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except common.UsageError as error:
+        from stash_prompt import usage
+
+        return usage.run(error, argv, _prompt)
+    if args.project is None and not args.global_install:
+        # project is optional only so --global can omit it. On a terminal a
+        # bare run still gets the setup flow, as when argparse required it.
+        from stash_prompt import usage
+
+        probed = usage.probe(_probe_parser(), argv)
+        if (
+            probed is not None
+            and _flow_can_honor(probed)
+            and sys.stdin is not None
+            and sys.stdout is not None
+            and usage.available()
+        ):
+            error = common.UsageError(parser, "the following arguments are required: project")
+            return usage.run(error, argv, _prompt)
     try:
         return run(args)
     except SetupError as error:

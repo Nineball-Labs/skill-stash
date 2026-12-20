@@ -17,11 +17,13 @@ import os
 import shutil
 import sys
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # never write .pyc files next to the scripts
 
 import stash_common as common  # noqa: E402
+from stash_results import Line, Refusal  # noqa: E402
 
 
 def find_preset(catalog: dict, name: str) -> dict | None:
@@ -63,6 +65,37 @@ def print_installs(installs: list) -> None:
         if install.get("settings"):
             parts.append(f"settings at {', '.join(install['settings'])}")
         print(f"  installed: {', '.join(parts) if parts else 'nothing recorded'}")
+
+
+def name_problem(name: str) -> str | None:
+    """Why name cannot be a preset name (None when it can), as the CLI says it."""
+    if not common.SAFE_NAME.fullmatch(name):
+        return f"preset name must match [a-z0-9][a-z0-9._-]*: {name!r}"
+    return None
+
+
+def empty_problem(name: str) -> str:
+    """The refusal for a preset operation with no members to work on."""
+    return f"nothing to add to {name!r}; pass skills or --settings NAME"
+
+
+EMPTY_PRESETS = "No presets yet. Create one with: stash-skill preset add NAME SKILL..."
+
+
+def add_message(name: str, entry: dict, created: bool) -> str:
+    """The line `preset add` prints on success, shared with the interactive flows."""
+    verb = "Created" if created else "Updated"
+    return f"{verb} preset {name}: {len(entry['skills'])} skills, {len(entry['settings'])} settings"
+
+
+def remove_message(name: str, entry: dict, removed_whole: bool) -> str:
+    """The line `preset remove` prints on success, shared with the interactive flows."""
+    if removed_whole:
+        return f"Removed preset {name} together with its install records"
+    return (
+        f"Removed from preset {name}: "
+        f"{len(entry['skills'])} skills, {len(entry['settings'])} settings remain"
+    )
 
 
 def record_install(catalog: dict, name: str, skills_to: str | None, settings: list[str]) -> None:
@@ -125,14 +158,36 @@ def remove_existing(path: Path) -> None:
         shutil.rmtree(path)
 
 
+def add_members(catalog: dict, name: str, skills: list[str], settings: list[str]) -> tuple[dict, bool]:
+    """Add members to a preset (creating it); returns (entry, created)."""
+    skills = list(dict.fromkeys(skills))
+    settings = list(dict.fromkeys(settings))
+    skill_records, asset_records = member_records(catalog)
+    missing_skill = [member for member in skills if member not in skill_records]
+    missing_setting = [member for member in settings if member not in asset_records]
+    if missing_skill or missing_setting:
+        problems = [f"  skill: {member}" for member in missing_skill] + [
+            f"  setting: {member}" for member in missing_setting
+        ]
+        raise Refusal("Refused", "members not yet saved in the library:\n" + "\n".join(problems))
+
+    entry = find_preset(catalog, name)
+    created = entry is None
+    if created:
+        entry = {"name": name, "skills": [], "settings": [], "installs": []}
+        catalog["presets"].append(entry)
+    entry["skills"] = list(dict.fromkeys(entry.get("skills", []) + skills))
+    entry["settings"] = list(dict.fromkeys(entry.get("settings", []) + settings))
+    return entry, created
+
+
 def cmd_add(args: argparse.Namespace) -> int:
-    if not common.SAFE_NAME.fullmatch(args.name):
-        print(f"Refused: preset name must match [a-z0-9][a-z0-9._-]*: {args.name!r}", file=sys.stderr)
+    problem = name_problem(args.name)
+    if problem:
+        print(f"Refused: {problem}", file=sys.stderr)
         return 1
-    skills = list(dict.fromkeys(args.skills))
-    settings = list(dict.fromkeys(args.settings))
-    if not skills and not settings:
-        print(f"Refused: nothing to add to {args.name!r}; pass skills or --settings NAME", file=sys.stderr)
+    if not args.skills and not args.settings:
+        print(f"Refused: {empty_problem(args.name)}", file=sys.stderr)
         return 1
     try:
         library = common.resolve_library_dir(args.library_dir)
@@ -140,34 +195,45 @@ def cmd_add(args: argparse.Namespace) -> int:
     except (ValueError, common.CatalogError) as error:
         print(f"Refused: {error}", file=sys.stderr)
         return 1
-    skill_records, asset_records = member_records(catalog)
-    missing_skill = [name for name in skills if name not in skill_records]
-    missing_setting = [name for name in settings if name not in asset_records]
-    if missing_skill or missing_setting:
-        problems = [f"  skill: {name}" for name in missing_skill] + [
-            f"  setting: {name}" for name in missing_setting
-        ]
-        print(
-            "Refused: members not yet saved in the library:\n" + "\n".join(problems),
-            file=sys.stderr,
-        )
+    try:
+        entry, created = add_members(catalog, args.name, args.skills, args.settings)
+    except Refusal as refusal:
+        print(refusal, file=sys.stderr)
         return 1
-
-    entry = find_preset(catalog, args.name)
-    created = entry is None
-    if created:
-        entry = {"name": args.name, "skills": [], "settings": [], "installs": []}
-        catalog["presets"].append(entry)
-    entry["skills"] = list(dict.fromkeys(entry.get("skills", []) + skills))
-    entry["settings"] = list(dict.fromkeys(entry.get("settings", []) + settings))
     try:
         common.write_catalog(library, catalog)
     except OSError as error:
         print(f"Refused: could not write catalog: {error}", file=sys.stderr)
         return 1
-    verb = "Created" if created else "Updated"
-    print(f"{verb} preset {args.name}: {len(entry['skills'])} skills, {len(entry['settings'])} settings")
+    print(add_message(args.name, entry, created))
     return 0
+
+
+def remove_members(catalog: dict, name: str, skills: list[str], settings: list[str]) -> tuple[dict, bool]:
+    """Drop members from a preset (or the whole preset); returns (entry, removed_whole)."""
+    entry = find_preset(catalog, name)
+    if entry is None:
+        raise Refusal("Refused", f"no preset named {name!r}")
+    drop_skills = list(skills)
+    drop_settings = list(settings)
+    if drop_skills or drop_settings:
+        unknown = [
+            f"  skill: {member}" for member in drop_skills if member not in entry.get("skills", [])
+        ] + [
+            f"  setting: {member}"
+            for member in drop_settings
+            if member not in entry.get("settings", [])
+        ]
+        if unknown:
+            raise Refusal("Refused", "not a member of the preset: \n" + "\n".join(unknown))
+        entry["skills"] = [m for m in entry.get("skills", []) if m not in drop_skills]
+        entry["settings"] = [m for m in entry.get("settings", []) if m not in drop_settings]
+    removed_whole = not (drop_skills or drop_settings) or (
+        not entry.get("skills") and not entry.get("settings")
+    )
+    if removed_whole:
+        remove_entry(catalog, entry)
+    return entry, removed_whole
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
@@ -177,38 +243,19 @@ def cmd_remove(args: argparse.Namespace) -> int:
     except (ValueError, common.CatalogError) as error:
         print(f"Refused: {error}", file=sys.stderr)
         return 1
-    entry = find_preset(catalog, args.name)
-    if entry is None:
-        print(f"Refused: no preset named {args.name!r}", file=sys.stderr)
+    try:
+        entry, removed_whole = remove_members(
+            catalog, args.name, args.skill or [], args.setting or []
+        )
+    except Refusal as refusal:
+        print(refusal, file=sys.stderr)
         return 1
-    drop_skills = list(args.skill or [])
-    drop_settings = list(args.setting or [])
-    if drop_skills or drop_settings:
-        unknown = [
-            f"  skill: {name}" for name in drop_skills if name not in entry.get("skills", [])
-        ] + [f"  setting: {name}" for name in drop_settings if name not in entry.get("settings", [])]
-        if unknown:
-            print("Refused: not a member of the preset: \n" + "\n".join(unknown), file=sys.stderr)
-            return 1
-        entry["skills"] = [m for m in entry.get("skills", []) if m not in drop_skills]
-        entry["settings"] = [m for m in entry.get("settings", []) if m not in drop_settings]
-    removed_whole = not (drop_skills or drop_settings) or (
-        not entry.get("skills") and not entry.get("settings")
-    )
-    if removed_whole:
-        remove_entry(catalog, entry)
     try:
         common.write_catalog(library, catalog)
     except OSError as error:
         print(f"Refused: could not write catalog: {error}", file=sys.stderr)
         return 1
-    if removed_whole:
-        print(f"Removed preset {args.name} together with its install records")
-    else:
-        print(
-            f"Removed from preset {args.name}: "
-            f"{len(entry['skills'])} skills, {len(entry['settings'])} settings remain"
-        )
+    print(remove_message(args.name, entry, removed_whole))
     return 0
 
 
@@ -220,7 +267,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         print(f"Refused: {error}", file=sys.stderr)
         return 1
     if not catalog["presets"]:
-        print("No presets yet. Create one with: stash-skill preset add NAME SKILL...")
+        print(EMPTY_PRESETS)
         return 0
     for preset in sorted(catalog["presets"], key=lambda item: item["name"]):
         print(describe(preset))
@@ -244,19 +291,48 @@ def cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_install(args: argparse.Namespace) -> int:
-    try:
-        library = common.resolve_library_dir(args.library_dir)
-        catalog = common.load_catalog(library)
-    except (ValueError, common.CatalogError) as error:
-        print(f"Refused: {error}", file=sys.stderr)
-        return 1
-    entry = find_preset(catalog, args.name)
-    if entry is None:
-        print(f"Refused: no preset named {args.name!r}", file=sys.stderr)
-        return 1
-    skills = entry.get("skills", [])
-    settings = entry.get("settings", [])
+@dataclass
+class InstallPlan:
+    """A checked install: every member and destination resolved before writing."""
+
+    target: Path
+    skills: list[str]
+    settings: list[str]
+    setting_dests: dict[str, Path]
+    skill_records: dict
+    asset_records: dict
+    force: bool
+    preset: str | None = None
+
+
+@dataclass
+class InstallOutcome:
+    """What an install did, and the lines the CLI prints for it."""
+
+    code: int
+    lines: list[Line] = field(default_factory=list)
+    installed_skills: list[str] = field(default_factory=list)
+    installed_settings: list[str] = field(default_factory=list)
+
+
+def _blank_target(to: str | Path) -> bool:
+    """Whether to is no destination at all (Path("") is the cwd, not a target)."""
+    if isinstance(to, Path):
+        return not to.parts
+    return not str(to).strip()
+
+
+def plan_install(
+    library: Path,
+    catalog: dict,
+    members: list[tuple[str, str]],
+    to: str | Path,
+    force: bool = False,
+    preset: str | None = None,
+) -> InstallPlan:
+    """Resolve members and destinations; Refusal with the CLI's exact wording on trouble."""
+    skills = [name for kind, name in members if kind == "skill"]
+    settings = [name for kind, name in members if kind == "setting"]
 
     # Resolve every member against the catalog before anything is written.
     skill_records, asset_records = member_records(catalog)
@@ -272,18 +348,31 @@ def cmd_install(args: argparse.Namespace) -> int:
         source = library / path if isinstance(path, str) else None
         if source is None or not source.is_dir() or not (source / "SKILL.md").is_file():
             missing.append(f"skill content: {name}")
+    for name in settings:
+        if name not in asset_records:
+            continue
+        path = asset_records[name].get("path")
+        source = library / path if isinstance(path, str) else None
+        if source is None or not source.is_file():
+            missing.append(f"setting content: {name}")
     if missing:
-        print(
-            "Refused: preset references members missing from the library:\n"
+        subject = "preset references members" if preset is not None else "members"
+        raise Refusal(
+            "Refused",
+            f"{subject} missing from the library:\n"
             + "\n".join(f"  {line}" for line in missing),
-            file=sys.stderr,
+            code="missing-members",
         )
-        return 1
 
-    target = Path(os.path.abspath(Path(args.to).expanduser()))
+    if _blank_target(to):
+        # Path("") is the cwd: never install into whatever directory happens
+        # to be current because the destination was left blank.
+        raise Refusal("Refused", "install target must not be empty", code="empty-target")
+    target = Path(os.path.abspath(Path(to).expanduser()))
     if target.exists() and not target.is_dir():
-        print(f"Refused: install target is not a directory: {target}", file=sys.stderr)
-        return 1
+        raise Refusal(
+            "Refused", f"install target is not a directory: {target}", code="target-not-directory"
+        )
 
     setting_dests = {
         name: common.expand_home(
@@ -296,50 +385,60 @@ def cmd_install(args: argparse.Namespace) -> int:
     # from its own recorded path may refresh in place; everything else refuses.
     conflicts: list[str] = []
     for name in skills:
-        if not args.force and os.path.lexists(target / name):
+        if not force and os.path.lexists(target / name):
             conflicts.append(f"skill: {target / name}")
     for name, dest in setting_dests.items():
-        if not args.force and os.path.lexists(dest):
+        if not force and os.path.lexists(dest):
             if dest.is_symlink() or not dest.is_file():
                 conflicts.append(f"setting: {dest}")
             elif asset_records[name].get("source") != common.tilde(dest):
                 conflicts.append(f"setting: {dest}")
     if conflicts:
-        print(
-            "Refused: destination already exists (use --force to replace):\n"
+        raise Refusal(
+            "Refused",
+            "destination already exists (use --force to replace):\n"
             + "\n".join(f"  {line}" for line in dict.fromkeys(conflicts)),
-            file=sys.stderr,
+            code="destination-conflict",
         )
-        return 1
+    return InstallPlan(
+        target, skills, settings, setting_dests, skill_records, asset_records, force, preset
+    )
 
-    if args.dry_run:
-        print(f"Would install preset {args.name!r} (nothing is written):")
-        if skills:
-            print(f"  skills into {target}:")
-            for name in skills:
-                marker = " (replaces existing)" if os.path.lexists(target / name) else ""
-                print(f"    {name}{marker}")
-        for name, dest in setting_dests.items():
-            marker = " (replaces existing)" if os.path.lexists(dest) else ""
-            print(f"  setting {name} -> {dest}{marker}")
-        print("  and record the install in the catalog")
-        return 0
 
+def dry_run_lines(name: str, plan: InstallPlan) -> list[str]:
+    """What `preset install --dry-run` reports: every destination, nothing written."""
+    lines = [f"Would install preset {name!r} (nothing is written):"]
+    if plan.skills:
+        lines.append(f"  skills into {plan.target}:")
+        for skill in plan.skills:
+            marker = " (replaces existing)" if os.path.lexists(plan.target / skill) else ""
+            lines.append(f"    {skill}{marker}")
+    for setting, dest in plan.setting_dests.items():
+        marker = " (replaces existing)" if os.path.lexists(dest) else ""
+        lines.append(f"  setting {setting} -> {dest}{marker}")
+    lines.append("  and record the install in the catalog")
+    return lines
+
+
+def execute_install(library: Path, catalog: dict, plan: InstallPlan) -> InstallOutcome:
+    """Stage, copy and record the install; report the exact CLI lines."""
+    target = plan.target
     # Stage all copies before any rename so a copy failure installs nothing.
     staged: list[tuple[str, Path]] = []
     try:
-        if skills:
+        if plan.skills:
             target.mkdir(parents=True, exist_ok=True)
-        for name in skills:
-            source = library / skill_records[name]["path"]
+        for name in plan.skills:
+            source = library / plan.skill_records[name]["path"]
             box = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=target))
             staged.append((name, box))
             copy_skill(source, box)
     except (ValueError, OSError) as error:
         for _, box in staged:
             shutil.rmtree(box, ignore_errors=True)
-        print(f"Refused: could not install skills into {target}: {error}", file=sys.stderr)
-        return 1
+        return InstallOutcome(
+            1, [Line("error", f"Refused: could not install skills into {target}: {error}")]
+        )
     except BaseException:
         for _, box in staged:
             shutil.rmtree(box, ignore_errors=True)
@@ -362,49 +461,83 @@ def cmd_install(args: argparse.Namespace) -> int:
 
     installed_settings: list[str] = []
     try:
-        for name in settings:
-            dest = setting_dests[name]
-            if os.path.lexists(dest) and args.force:
+        for name in plan.settings:
+            dest = plan.setting_dests[name]
+            if os.path.lexists(dest) and plan.force:
                 remove_existing(dest)
             dest.parent.mkdir(parents=True, exist_ok=True)
             common.write_private_file(
-                dest, (library / asset_records[name]["path"]).read_bytes()
+                dest, (library / plan.asset_records[name]["path"]).read_bytes()
             )
             installed_settings.append(common.tilde(dest))
     except OSError as error:
         if failure is None:
             failure = error
 
+    lines: list[Line] = []
     # Record what landed, even on a partial failure.
-    if installed_skills or installed_settings:
+    if plan.preset is not None and (installed_skills or installed_settings):
         record_install(
             catalog,
-            args.name,
+            plan.preset,
             common.tilde(target) if installed_skills else None,
             installed_settings,
         )
         try:
             common.write_catalog(library, catalog)
         except OSError as error:
-            print(f"Error: could not update catalog: {error}", file=sys.stderr)
+            lines.append(Line("error", f"Error: could not update catalog: {error}"))
 
     if failure is not None:
         if installed_skills:
-            print(f"Installed {len(installed_skills)} skills into {target}")
-        print(f"Error: {failure}", file=sys.stderr)
+            lines.append(Line("ok", f"Installed {len(installed_skills)} skills into {target}"))
+        lines.append(Line("error", f"Error: {failure}"))
+        return InstallOutcome(1, lines, installed_skills, installed_settings)
+
+    if plan.skills:
+        lines.append(Line("ok", f"Installed {len(plan.skills)} skills into {target}"))
+    if plan.settings:
+        lines.append(
+            Line("ok", f"Installed {len(plan.settings)} settings: {', '.join(installed_settings)}")
+        )
+    if plan.preset is not None:
+        lines.append(Line("ok", f"Preset {plan.preset!r} recorded as installed"))
+    lines.append(
+        Line("ok", "Review saved files before sharing them; secret scanning is best-effort.")
+    )
+    return InstallOutcome(0, lines, installed_skills, installed_settings)
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    try:
+        library = common.resolve_library_dir(args.library_dir)
+        catalog = common.load_catalog(library)
+    except (ValueError, common.CatalogError) as error:
+        print(f"Refused: {error}", file=sys.stderr)
         return 1
+    entry = find_preset(catalog, args.name)
+    if entry is None:
+        print(f"Refused: no preset named {args.name!r}", file=sys.stderr)
+        return 1
+    members = [("skill", name) for name in entry.get("skills", [])] + [
+        ("setting", name) for name in entry.get("settings", [])
+    ]
+    try:
+        plan = plan_install(library, catalog, members, args.to, args.force, preset=args.name)
+    except Refusal as refusal:
+        print(refusal, file=sys.stderr)
+        return 1
+    if args.dry_run:
+        print("\n".join(dry_run_lines(args.name, plan)))
+        return 0
+    outcome = execute_install(library, catalog, plan)
+    for line in outcome.lines:
+        print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
+    return outcome.code
 
-    if skills:
-        print(f"Installed {len(skills)} skills into {target}")
-    if settings:
-        print(f"Installed {len(settings)} settings: {', '.join(installed_settings)}")
-    print(f"Preset {args.name!r} recorded as installed")
-    print("Review saved files before sharing them; secret scanning is best-effort.")
-    return 0
 
-
-def main() -> int:
-    parser = argparse.ArgumentParser(
+def build_parser() -> argparse.ArgumentParser:
+    parser = common.Parser(
         prog="stash-skill preset",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -443,7 +576,98 @@ def main() -> int:
                           help="replace whatever already exists at every destination")
     common.add_library_argument(install)
 
-    args = parser.parse_args()
+    return parser
+
+
+def _command_parser() -> argparse.ArgumentParser:
+    """The real top-level parser, permissively: it knows only the command.
+
+    ``--library-dir`` belongs to each subcommand, not to ``preset`` itself, so
+    it must stay unknown here: otherwise its value would be taken for the
+    command and a valueless use would open a flow the CLI would have refused.
+    """
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("command", nargs="?")
+    return probe
+
+
+def _probe_parser(command: str | None = None) -> argparse.ArgumentParser:
+    """A permissive view of argv for one subcommand: only its own options.
+
+    Anything another subcommand owns is an extra here, so a foreign option
+    makes the CLI error stand instead of opening a flow that would ignore it.
+    """
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("command", nargs="?")
+    common.add_library_argument(probe)
+    if command == "add":
+        probe.add_argument("name", nargs="?")
+        probe.add_argument("skills", nargs="*")
+        probe.add_argument("--settings", action="append", default=[])
+    elif command == "remove":
+        probe.add_argument("name", nargs="?")
+        probe.add_argument("--skill", action="append", default=[])
+        probe.add_argument("--setting", action="append", default=[])
+    elif command == "show":
+        probe.add_argument("name", nargs="?")
+    elif command == "install":
+        probe.add_argument("name", nargs="?")
+        probe.add_argument("--to")
+        probe.add_argument("--dry-run", action="store_true")
+        probe.add_argument("--force", action="store_true")
+    return probe
+
+
+def _prompt(prompt, argv):
+    """Route a missing preset argument to its flow; None keeps the CLI error."""
+    from stash_prompt import usage
+
+    # First pass: which subcommand was named, seen the way the real top-level
+    # parser sees it (its options are not known yet).
+    first = usage.probe(_command_parser(), argv, allow_extras=True)
+    if first is None:
+        return None
+    from stash_flows import presets as preset_flows
+
+    def choose(ctx, probed):
+        command = probed.command
+        if command is None:
+            return preset_flows.submenu_flow(prompt, ctx)
+        if command == "add":
+            if probed.settings:
+                return None  # the create flow cannot honor them
+            return preset_flows.add_flow(prompt, ctx)
+        if command == "remove":
+            if probed.skill or probed.setting:
+                return None
+            return preset_flows.remove_flow(prompt, ctx)
+        if command == "show":
+            return preset_flows.show_flow(prompt, ctx)
+        if command == "install" and not probed.force:
+            return preset_flows.install_flow(prompt, ctx, probed.name, probed.to, probed.dry_run)
+        return None  # list, or an option the flow cannot honor
+
+    # Second pass: the named subcommand's own option set, strictly. A command
+    # that differs from the first pass means an option swallowed it (e.g.
+    # `--library-dir show`): the original CLI error stands.
+    return usage.route(
+        prompt,
+        argv,
+        _probe_parser(first.command),
+        choose,
+        accept=lambda probed: probed.command == first.command,
+    )
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except common.UsageError as error:
+        from stash_prompt import usage
+
+        return usage.run(error, argv, _prompt)
     os.umask(0o077)
 
     handlers = {

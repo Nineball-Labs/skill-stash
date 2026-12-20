@@ -47,6 +47,30 @@ class CatalogError(ValueError):
     """The catalog file is unreadable or has an unexpected shape."""
 
 
+class UsageError(Exception):
+    """An argparse usage error, kept instead of exiting so a prompt can recover.
+
+    ``parser`` is the parser that raised it (a subparser for a subcommand), so
+    :func:`stash_prompt.usage.reprint` reproduces argparse's output byte for byte.
+    """
+
+    def __init__(self, parser: argparse.ArgumentParser, message: str) -> None:
+        super().__init__(message)
+        self.parser = parser
+        self.message = message
+
+
+class Parser(argparse.ArgumentParser):
+    """An ArgumentParser whose ``error`` raises :class:`UsageError`.
+
+    Subparsers created by :meth:`add_subparsers` are this class too, so a
+    subcommand's error carries the subparser's ``prog`` and usage.
+    """
+
+    def error(self, message: str) -> None:
+        raise UsageError(self, message)
+
+
 def inspect_json_value(value: object, location: str = "$") -> None:
     """Raise Unsafe for populated credential-like fields or inline secrets."""
     if isinstance(value, dict):

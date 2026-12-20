@@ -50,6 +50,52 @@ did not create. Options:
 You can also skip installing and run `./stash-skill` directly; the launcher
 finds its own location, including when called through a symlink.
 
+## Interactive mode
+
+On a terminal, `stash-skill` with no arguments opens a menu instead of the
+plain CLI:
+
+```
+$ stash-skill
+┌  stash-skill
+│
+◆  What would you like to do?
+│  ● Save a skill
+│  ○ Import settings
+│  ○ Browse/show/remove library items
+│  ○ Create/edit/install a preset
+│  ○ Set up agent roles for a project
+│  ○ Doctor
+│  ○ Update
+│  ○ Quit
+└
+```
+
+`stash-skill --library-dir DIR` (or `--library-dir=DIR`) and
+`stash-skill --no-color` (alone or together) open the same menu; anything else
+dispatches exactly as described below. The entries cover every task: save a
+skill, import settings, browse/show/remove library items, create/edit/install
+presets, set up agent roles, doctor and update.
+
+Keys: arrow keys move, space toggles a checkbox, Enter confirms, Esc backs out
+of the current step or flow (from the top menu it quits with `Bye`; at a
+missing-argument prompt it reprints the usage error and exits 2), and Ctrl-C
+cancels with exit code 130.
+
+A command that is missing required input prompts for it on a terminal too: for
+example `stash-skill preset` asks which preset command to run. Invalid input
+still prints the normal error and exits 2; only argparse's missing-argument
+error is replaced by a prompt.
+
+The menu and prompts need a real terminal. When input or output is redirected,
+in a pipe, or `TERM=dumb`, every command behaves exactly as before, so scripts
+and `--json` output are unaffected. Colors are off for `NO_COLOR`,
+`--no-color`, `TERM=dumb` or when output is not a terminal, and glyphs fall
+back to ASCII when the terminal's encoding cannot show them.
+
+`tui` is an ordinary skill name now: the earlier curses TUI is gone, so the
+launcher no longer reserves it.
+
 ## Where saved content goes
 
 By default everything is stored under the XDG data directory:
@@ -435,6 +481,9 @@ scripts/save-skill.py  skill saving
 scripts/import-settings.py  settings saving
 scripts/preset.py      preset management and installation
 scripts/setup.py       agent role setup for a project
+scripts/library.py     list, show and remove saved items
+scripts/doctor.py      read-only library and installation checks
+scripts/update.py      fast-forward self-update and the cached update notice
 scripts/stash_common.py     shared scanning, catalog and path helpers
 templates/             role templates setup renders (routing, agents, command)
 tests/                 unittest suite

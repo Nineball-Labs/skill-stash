@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 PROJECT = Path(__file__).resolve().parents[1]
+SCRIPTS = PROJECT / "scripts"
 SAVE_SKILL = PROJECT / "scripts" / "save-skill.py"
 IMPORT_SETTINGS = PROJECT / "scripts" / "import-settings.py"
 PRESET = PROJECT / "scripts" / "preset.py"
@@ -33,6 +37,29 @@ def snapshot_tree(root: Path) -> dict[str, tuple]:
             info = path.lstat()
             entries[str(path.relative_to(root))] = (info.st_mode, info.st_size, info.st_mtime_ns)
     return entries
+
+
+def tree(root: Path) -> dict[str, tuple]:
+    """Every file under root with its bytes and permission bits."""
+    return {
+        str(path.relative_to(root)): (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+class FakeKeys:
+    """A key source fed from a list; raises when the feed runs out."""
+
+    def __init__(self, *keys, on_empty=None) -> None:
+        self.keys = list(keys)
+        self.on_empty = on_empty
+
+    def read(self):
+        if not self.keys:
+            error = self.on_empty or AssertionError
+            raise error("the prompt read past the fed keys")
+        return self.keys.pop(0)
 
 
 class Result:
@@ -102,3 +129,111 @@ class SandboxCase(unittest.TestCase):
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text(body)
         return skill
+
+
+class FakeSpinner:
+    """A spinner the flow tests inspect instead of animating."""
+
+    def __init__(self) -> None:
+        self.started = False
+        self.stopped: str | None = None
+
+    def start(self):
+        self.started = True
+        return self
+
+    def stop(self, message: str | None = None) -> None:
+        self.stopped = message
+
+
+class FlowPrompter:
+    """Scripts the prompts a flow asks and records what it showed.
+
+    Each queue holds the answers for one widget kind, in call order; an empty
+    text answer falls back to the widget's default, like the real prompt.
+    """
+
+    def __init__(self, texts=(), multis=(), confirms=(), selects=()) -> None:
+        # Imported here: helpers is imported before scripts/ is on sys.path.
+        from stash_prompt.theme import Theme
+
+        self.theme = Theme()
+        self.texts = list(texts)
+        self.multis = list(multis)
+        self.confirms = list(confirms)
+        self.selects = list(selects)
+        self.questions: list[tuple] = []
+        self.menus: list[list[tuple[str, str]]] = []
+        self.checked: list[list[int]] = []
+        self.selects_shown: list[list] = []
+        self.notes: list[tuple[str | None, str]] = []
+        self.summaries: list[str] = []
+        self.spinners: list[tuple[str, FakeSpinner]] = []
+
+    @property
+    def asked(self) -> int:
+        """Interactive widgets shown, like the real Prompter's counter.
+
+        ``questions`` records exactly the widgets that ask (text, multiselect,
+        select, confirm); notes, summaries and spinners are output only.
+        """
+        return len(self.questions)
+
+    def text(self, message, default="", placeholder=None):
+        self.questions.append(("text", message))
+        answer = self.texts.pop(0)
+        return answer or default
+
+    def multiselect(self, message, options, required=False, height=None, hint=None, checked=()):
+        self.questions.append(("multiselect", message))
+        self.menus.append([(option.label, option.hint) for option in options])
+        self.checked.append(list(checked))
+        return self.multis.pop(0)
+
+    def select(self, message, options, default=0, height=None):
+        self.questions.append(("select", message))
+        self.selects_shown.append(list(options))
+        answer = self.selects.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer  # a queued Cancel/Interrupt ends the flow like Esc/Ctrl-C
+        return answer
+
+    def confirm(self, message, default=False):
+        self.questions.append(("confirm", message, default))
+        return self.confirms.pop(0) if self.confirms else default
+
+    def note(self, message, title=None):
+        self.notes.append((title, message))
+
+    def summary(self, lines):
+        self.summaries.extend(lines)
+
+    def spinner(self, message, clock=None, threaded=True):
+        spinner = FakeSpinner()
+        self.spinners.append((message, spinner))
+        return spinner
+
+    def intro(self, title="stash-skill"):
+        pass
+
+    def outro(self, message=""):
+        pass
+
+
+def add_scripts_path() -> None:
+    """Make the scripts directory importable (stash_bridge, stash_results, stash_common)."""
+    sys.dont_write_bytecode = True
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+
+
+@contextmanager
+def in_sandbox(case):
+    """Make in-process code see the same HOME, XDG and cwd as the CLI."""
+    previous = os.getcwd()
+    os.chdir(case.cwd)
+    try:
+        with mock.patch.dict(os.environ, case.env(), clear=True):
+            yield
+    finally:
+        os.chdir(previous)
