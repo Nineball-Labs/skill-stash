@@ -154,6 +154,25 @@ Behavior:
   - anything ending in `.key`, `.pem`, `.p12` or `.pfx`
 - The copy is staged and moved into place, so a refused skill saves nothing.
 
+## Save every installed skill at once
+
+```sh
+stash-skill sync --dry-run            # list what would be saved
+stash-skill sync                      # ask once, then save
+stash-skill sync --yes                # no question
+stash-skill sync --search-dir ~/team-skills
+```
+
+`sync` scans the usual skill locations (`.agents/skills`, `.claude/skills`,
+`.opencode/skills`, `.config/opencode/skills`, `skills`, under both the current
+directory and your home directory) plus any `--search-dir`. When the same
+skill name is installed in several places, the newest `SKILL.md` wins, exactly
+like `stash-skill <name>` lookup. Names already in the library are skipped.
+Each new skill is saved with the normal checks (credential scan, symlink
+refusal, staging) and its found location recorded as the install location. One
+refused skill is reported and the rest are still saved; the exit code is 1
+when any failed.
+
 ## Save settings files
 
 Name the JSON files you want to keep:
@@ -171,7 +190,7 @@ refreshes it. Replacing a saved file that came from a *different* source needs
 never modified or installed. Pass the real file path, not a symlink to it.
 
 The launcher reserves `import-settings`, `preset`, `setup`, `update`, `list`,
-`show`, `remove` and `doctor` as subcommands.
+`show`, `remove`, `doctor`, `sync` and `completion` as subcommands.
 If you have a skill folder literally named one of those, call
 `scripts/save-skill.py` directly or pass its path, e.g. `./preset`.
 
@@ -195,7 +214,9 @@ Members must already be saved (`stash-skill my-skill`, `import-settings`);
 `preset install --to DIR` installs every member, checking **all of them before
 anything is written**: every member is resolved against the catalog, and every
 destination is checked for conflicts. If one member is missing, the command
-lists every missing member and installs nothing.
+lists every missing member and installs nothing. Add `--dry-run` to see the
+same checks and every destination (marked when it would be replaced) without
+writing anything or recording the install.
 
 - Skills are copied to `DIR/<name>/` (executable bits preserved). `DIR` is
   whatever you pass — `~/.claude/skills`, `~/.agents/skills`, a project's
@@ -239,6 +260,20 @@ stash-skill remove my-skill       # asks first; installed copies are not touched
   alone. If the saved files are already gone, it still cleans the catalog
   entry.
 
+## Shell completion
+
+```sh
+# bash, in ~/.bashrc
+eval "$(stash-skill completion bash)"
+
+# zsh, in ~/.zshrc after compinit
+source <(stash-skill completion zsh)
+```
+
+Completes subcommands, `preset` commands, the common options, `--kind`
+values and directory arguments. The script is printed once and cached by your
+shell config, so it never slows startup down beyond the shell parsing it.
+
 ## Check the library
 
 ```sh
@@ -267,9 +302,16 @@ The installed command is a symlink to the launcher in a git checkout, so
 updating means fast-forwarding that checkout:
 
 ```sh
-stash-skill update --check   # is an update available?
-stash-skill update           # fast-forward to the upstream branch
+stash-skill update --check        # is an update available?
+stash-skill update                # fast-forward to the upstream branch
+stash-skill update --branch main   # fast-forward to origin/main instead
 ```
+
+`--branch NAME` compares with, and fast-forwards to, `origin/NAME` instead of
+the current branch's upstream. That is handy after a pull request merged and
+your feature branch no longer has an upstream: `update --branch main` moves it
+to main's tip when it is clean and strictly behind. It never switches branches,
+and an unknown name is refused with the remote branches it knows.
 
 `update` fetches, and only when the branch is behind its upstream, the
 worktree is clean and the branch has no local commits does it run
@@ -336,8 +378,19 @@ Edit the generated files for the project as you like. Afterwards:
 - `--models` changes only the model choices: the role table between the
   `<!-- roles:start -->` and `<!-- roles:end -->` markers in `routing.md`,
   each agent's `model:` line, and `setup.json`. Your other edits stay.
+- `--roles-only` adds a role that is in `roles.json` but not in this project's
+  setup yet: it asks for that role's model (or takes `--model ROLE=MODEL`),
+  writes its agent file, and extends the role table. Existing agents and models
+  are untouched. It works with `--global` too.
 - Rerunning the full setup refuses to replace generated files that differ
   from what it would write, and writes nothing; `--force` replaces them.
+- `--save NAME` stores the profile and models in `<library>/setups/NAME.json`
+  (with an entry in `catalog.json`), and `--from NAME` starts from a stored
+  one, for example `stash-skill setup ~/other --from my-stack`. `--from` only
+  seeds the values (`--set` and `--model` still win), then the usual setup
+  runs: files are re-rendered from the current templates, so a saved setup
+  never restores stale agents. An existing name needs `--force` to be
+  overwritten.
 
 For scripts and agents, `--yes` skips every question; each role then needs a
 model from `--model ROLE=MODEL` or an earlier `setup.json`, and `--set
@@ -353,12 +406,34 @@ The templates live in `templates/` in this checkout. To use your own, put a
 file at the same relative path under `<library>/templates/` (for example
 `~/.local/share/skill-stash/templates/routing.md`); it replaces the built-in
 one. Templates use `{{PLACEHOLDER}}` names: the profile keys in upper case,
-`ROLE_TABLE`, `GIT_READ_ONLY_PERMISSIONS`, and in agent templates `ROLE_ID`,
+`ROLE_TABLE`, `GIT_READ_ONLY_PERMISSIONS`, `ROUTING_INTRO`, and in agent templates `ROLE_ID`,
 `ROLE_TITLE`, `ROLE_PURPOSE` and `ROLE_MODEL`. An unknown placeholder is
 refused. `templates/roles.json` lists the roles and which template each uses.
 
 The permission rules in the agent templates use OpenCode's agent permission
 format. They are a safety net, not a sandbox: review them for your setup.
+
+## Install the agent setup globally
+
+```sh
+stash-skill setup --global              # profile, models, then install
+stash-skill setup --global --models     # later: change only the models
+stash-skill setup --global --detect     # print the profile and models as JSON
+```
+
+`--global` (no project directory) installs the team once for every project:
+
+- The same generated files live in
+  `${XDG_CONFIG_HOME:-~/.config}/opencode/agent-setup`, so `--models` keeps
+  working there.
+- They are installed as `agents/<role>.md`, `commands/agent-setup.md` and
+  `routing.md` in `${XDG_CONFIG_HOME:-~/.config}/opencode`.
+- `routing.md` is added to `instructions` in that directory's
+  `opencode.json`. Everything else in the config is kept; `default_agent`
+  becomes `orchestrator` only when it is unset.
+- No `CLAUDE.md` is written, and the profile values default to neutral ones
+  ("this project", the repository's default branch, the project's own
+  checks).
 
 ## Limits of credential scanning
 

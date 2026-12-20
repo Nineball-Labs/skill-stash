@@ -346,6 +346,219 @@ class SetupTests(SandboxCase):
         self.assertIn("input ended", run.err)
         self.assertEqual(list(self.project.iterdir()), [])
 
+    # ---- saved setups ------------------------------------------------------
+
+    def saved_setup(self, name: str = "stack") -> dict:
+        return json.loads((self.lib / "setups" / f"{name}.json").read_text())
+
+    def test_save_and_apply_a_saved_setup(self):
+        self.full_setup("--save", "stack")
+        self.assertTrue((self.lib / "setups" / "stack.json").is_file())
+        catalog = json.loads((self.lib / "catalog.json").read_text())
+        self.assertEqual(catalog["setups"][0]["name"], "stack")
+
+        other = self.tmp / "other"
+        other.mkdir()
+        run = self.run_cmd([sys.executable, str(SETUP), str(other), "--from", "stack",
+                            "--yes", "--library-dir", str(self.lib)])
+        self.assertEqual(run.code, 0, run.err + run.out)
+        stored = json.loads((other / ".agents" / "setup.json").read_text())
+        self.assertEqual(stored["roles"], MODELS)
+        self.assertEqual(stored["profile"], self.saved_setup()["profile"])
+        agent = (other / ".opencode" / "agents" / "build.md").read_text()
+        self.assertEqual(frontmatter_model(agent), MODELS["build"])
+
+    def test_from_unknown_setup_is_refused_and_lists_saved_ones(self):
+        self.full_setup("--save", "stack")
+        other = self.tmp / "other"
+        other.mkdir()
+        run = self.run_cmd([sys.executable, str(SETUP), str(other), "--from", "nope",
+                            "--yes", "--library-dir", str(self.lib)])
+        self.assertEqual(run.code, 1)
+        self.assertIn("no saved setup named 'nope'", run.err)
+        self.assertIn("stack", run.err)
+        self.assertEqual(list(other.iterdir()), [])
+
+    def test_save_refuses_an_existing_name_without_force(self):
+        self.full_setup("--save", "stack")
+        run = self.setup_cmd("--save", "stack", "--yes")
+        self.assertEqual(run.code, 1)
+        self.assertIn("already exists", run.err)
+        forced = self.setup_cmd("--save", "stack", "--yes", "--force")
+        self.assertEqual(forced.code, 0, forced.err + forced.out)
+
+    def test_save_name_must_be_safe(self):
+        self.full_setup()
+        run = self.setup_cmd("--save", "Bad Name", "--yes")
+        self.assertEqual(run.code, 1)
+        self.assertIn("setup name must match", run.err)
+
+    def test_detect_cannot_save_or_load(self):
+        for extra in (["--save", "x"], ["--from", "x"]):
+            with self.subTest(extra=extra):
+                run = self.setup_cmd("--detect", *extra)
+                self.assertEqual(run.code, 1)
+                self.assertIn("--detect", run.err)
+
+    # ---- roles only --------------------------------------------------------
+
+    def drop_role(self, role: str) -> None:
+        """Make the project look like it was set up before role existed."""
+        state = self.setup_json()
+        state["roles"].pop(role)
+        (self.project / ".agents" / "setup.json").write_text(json.dumps(state, indent=2) + "\n")
+        (self.project / ".opencode" / "agents" / f"{role}.md").unlink()
+
+    def test_roles_only_adds_a_missing_role_and_keeps_the_rest(self):
+        self.full_setup()
+        build_before = self.read(".opencode/agents/build.md")
+        self.drop_role("git-worker")
+        run = self.setup_cmd("--roles-only", "--yes", "--model", "git-worker=other/worker")
+        self.assertEqual(run.code, 0, run.err + run.out)
+        self.assertEqual(frontmatter_model(self.read(".opencode/agents/git-worker.md")), "other/worker")
+        stored = self.setup_json()["roles"]
+        self.assertEqual(stored["git-worker"], "other/worker")
+        self.assertEqual(stored["build"], MODELS["build"])
+        self.assertEqual(self.read(".opencode/agents/build.md"), build_before)
+        self.assertIn("| `git-worker` | `other/worker` |", self.read(".agents/routing.md"))
+
+    def test_roles_only_with_nothing_missing(self):
+        self.full_setup()
+        before = snapshot_tree(self.project)
+        run = self.setup_cmd("--roles-only", "--yes")
+        self.assertEqual(run.code, 0, run.err)
+        self.assertIn("already set up", run.out)
+        self.assertEqual(snapshot_tree(self.project), before)
+
+    def test_roles_only_needs_an_existing_setup(self):
+        run = self.setup_cmd("--roles-only", "--yes", *model_args())
+        self.assertEqual(run.code, 1)
+        self.assertIn("run the full setup first", run.err)
+        self.assertEqual(list(self.project.iterdir()), [])
+
+    def test_roles_only_refuses_models_and_set(self):
+        self.full_setup()
+        for extra in (["--models"], ["--set", "project_name=x"]):
+            run = self.setup_cmd("--roles-only", "--yes", *extra)
+            self.assertEqual(run.code, 1, extra)
+            self.assertIn("cannot be combined", run.err)
+
+    def test_roles_only_without_a_model_for_the_new_role_refuses(self):
+        self.full_setup()
+        self.drop_role("git-worker")
+        run = self.setup_cmd("--roles-only", "--yes")
+        self.assertEqual(run.code, 1)
+        self.assertIn("git-worker", run.err)
+        self.assertFalse((self.project / ".opencode" / "agents" / "git-worker.md").exists())
+
+    def test_roles_only_interactive_asks_only_for_the_new_role(self):
+        self.full_setup()
+        self.drop_role("git-worker")
+        run = self.setup_cmd("--roles-only", stdin="other/cheap\ny\n", PATH=self.fake_opencode())
+        self.assertEqual(run.code, 0, run.err + run.out)
+        self.assertEqual(frontmatter_model(self.read(".opencode/agents/git-worker.md")), "other/cheap")
+        self.assertNotIn("Planner:", run.out)  # existing roles are not asked about
+
+    # ---- global install ----------------------------------------------------
+
+    def global_cmd(self, *args: str, stdin: str | None = None):
+        return self.run_cmd(
+            [sys.executable, str(SETUP), "--global", "--library-dir", str(self.lib), *args],
+            stdin=stdin,
+        )
+
+    def global_setup(self, *extra: str, **overrides: str):
+        run = self.global_cmd("--yes", *model_args(**overrides), *extra)
+        self.assertEqual(run.code, 0, run.err + run.out)
+        return run
+
+    @property
+    def global_dir(self) -> Path:
+        return self.home / ".config" / "opencode"
+
+    @property
+    def state_dir(self) -> Path:
+        return self.global_dir / "agent-setup"
+
+    def global_config(self) -> dict:
+        return json.loads((self.global_dir / "opencode.json").read_text())
+
+    def test_global_installs_agents_command_routing_and_config(self):
+        self.global_setup()
+        for role in ROLES:
+            path = self.global_dir / "agents" / f"{role}.md"
+            self.assertTrue(path.is_file(), role)
+            self.assertEqual(frontmatter_model(path.read_text()), MODELS[role], role)
+        self.assertTrue((self.global_dir / "commands" / "agent-setup.md").is_file())
+        routing = (self.global_dir / "routing.md").read_text()
+        self.assertIn("Installed globally:", routing)
+        self.assertIn("| `build` | `prov/mid#high` |", routing)
+        self.assertNotIn("{{", routing)
+        config = self.global_config()
+        self.assertEqual(config["instructions"], ["~/.config/opencode/routing.md"])
+        self.assertEqual(config["default_agent"], "orchestrator")
+        state = json.loads((self.state_dir / ".agents" / "setup.json").read_text())
+        self.assertEqual(state["roles"], MODELS)
+        self.assertFalse((self.state_dir / "CLAUDE.md").exists())
+        self.assertFalse((self.global_dir / "CLAUDE.md").exists())
+
+    def test_global_keeps_existing_global_config(self):
+        self.global_dir.mkdir(parents=True)
+        existing = {
+            "mcp": {"servers": {"x": {"type": "local", "command": ["x"]}}},
+            "default_agent": "build",
+            "instructions": ["extra.md"],
+            "theme": "dark",
+        }
+        (self.global_dir / "opencode.json").write_text(json.dumps(existing))
+        run = self.global_setup()
+        config = self.global_config()
+        self.assertEqual(config["mcp"], existing["mcp"])
+        self.assertEqual(config["default_agent"], "build")
+        self.assertEqual(config["instructions"], ["extra.md", "~/.config/opencode/routing.md"])
+        self.assertEqual(config["theme"], "dark")
+        self.assertIn("default_agent stays 'build'", run.out)
+
+    def test_global_models_only_updates_agents_and_table(self):
+        self.global_setup()
+        run = self.global_cmd("--models", "--yes", "--model", "build=new/model#max")
+        self.assertEqual(run.code, 0, run.err + run.out)
+        self.assertEqual(
+            frontmatter_model((self.global_dir / "agents" / "build.md").read_text()), "new/model#max"
+        )
+        routing = (self.global_dir / "routing.md").read_text()
+        self.assertIn("| `build` | `new/model#max` |", routing)
+        self.assertNotIn("prov/mid#high", routing)
+        self.assertEqual(
+            frontmatter_model((self.global_dir / "agents" / "planner.md").read_text()),
+            MODELS["planner"],
+        )
+
+    def test_global_second_run_is_idempotent(self):
+        self.global_setup()
+        before = snapshot_tree(self.global_dir)
+        run = self.global_setup()
+        self.assertIn("Global config already has these agents", run.out)
+        self.assertEqual(snapshot_tree(self.global_dir), before)
+
+    def test_global_detect_writes_nothing(self):
+        run = self.global_cmd("--detect")
+        self.assertEqual(run.code, 0, run.err)
+        report = json.loads(run.out)
+        self.assertTrue(report["global"])
+        self.assertEqual(report["profile"]["project_name"], "this project")
+        self.assertFalse(self.global_dir.exists())
+
+    def test_global_refuses_a_project_directory(self):
+        run = self.global_cmd("--yes", str(self.project), *model_args())
+        self.assertEqual(run.code, 1)
+        self.assertIn("not both", run.err)
+
+    def test_project_is_required_without_global(self):
+        run = self.run_cmd([sys.executable, str(SETUP), "--yes", "--library-dir", str(self.lib)])
+        self.assertEqual(run.code, 1)
+        self.assertIn("project directory is required", run.err)
+
     # ---- launcher ----------------------------------------------------------
 
     def test_launcher_setup_subcommand(self):

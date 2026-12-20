@@ -6,6 +6,8 @@ launcher), so updating means fast-forwarding that checkout to its upstream.
 
   update --check    report whether the checkout is behind; change nothing
   update            fast-forward the checkout to its upstream if it is behind
+  update --branch NAME
+                    fast-forward to origin/NAME instead (for a merged branch)
   update --notify   (used by the launcher) print one cached "update available"
                     line at most once a day on an interactive terminal
 
@@ -85,24 +87,35 @@ def default_target(root: Path) -> str | None:
     return None
 
 
-def assess(root: Path) -> dict:
-    """Compare the current branch with its upstream (or origin's default branch)."""
-    branch = output(root, "symbolic-ref", "--short", "-q", "HEAD")
+def named_target(root: Path, name: str, upstream: str | None) -> str:
+    """origin/NAME (or remote/NAME), accepting a name already written as remote/branch."""
+    remotes = (output(root, "remote") or "").split()
+    if any(name.startswith(f"{remote}/") for remote in remotes):
+        return name
+    remote = upstream.split("/", 1)[0] if upstream and "/" in upstream else "origin"
+    return f"{remote}/{name}"
+
+
+def assess(root: Path, branch: str | None = None) -> dict:
+    """Compare the current branch with its upstream, a named branch, or origin's default."""
+    current = output(root, "symbolic-ref", "--short", "-q", "HEAD")
     upstream = None
-    if branch:
+    if current:
         upstream = output(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-    target = upstream or default_target(root)
+    target = named_target(root, branch, upstream) if branch else upstream or default_target(root)
     has_target = target is not None and output(
         root, "rev-parse", "--verify", "--quiet", f"{target}^{{commit}}"
     ) is not None
     behind = ahead = 0
-    if branch and has_target:
+    if current and has_target:
         counts = output(root, "rev-list", "--left-right", "--count", f"HEAD...{target}")
         if counts:
             ahead, behind = (int(value) for value in counts.split())
     return {
-        "branch": branch,
+        "branch": current,
         "upstream": upstream,
+        "requested": branch,
+        "explicit": branch is not None,
         "target": target if has_target else None,
         "behind": behind,
         "ahead": ahead,
@@ -128,6 +141,10 @@ def summarize(state: dict) -> str:
     behind, ahead = state["behind"], state["ahead"]
     if target is None or behind == 0:
         return ""
+    if state.get("explicit"):
+        if ahead:
+            return f"branch {branch} is {behind} commit(s) behind and {ahead} ahead of {target}; it will not be updated automatically."
+        return f"{behind} commit(s) behind {target} on branch {branch}; run 'stash-skill update --branch {state['requested']}'."
     if state["upstream"] is None:
         return f"{target} has {behind} commit(s) you do not have (branch {branch} has no upstream)."
     if ahead:
@@ -202,15 +219,28 @@ def state_lines(state: dict) -> list[Line]:
     return [Line("ok", f"{NOTICE_PREFIX} up to date: branch {state['branch']} at {state['target']}{extra}.")]
 
 
-def check_lines(root: Path) -> tuple[int, list[Line]]:
+def remote_branches(root: Path) -> list[str]:
+    """Every remote-tracking branch, for the "no remote branch" hint."""
+    return (output(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes") or "").splitlines()
+
+
+def check_lines(root: Path, branch: str | None = None) -> tuple[int, list[Line]]:
     """Report whether an update is available; change nothing but remote refs."""
     if not is_checkout(root):
         return 0, [Line("ok", f"{NOTICE_PREFIX} {root} is not a git checkout; there is nothing to update.")]
     fetch(root, timeout=30)
-    state = assess(root)
+    state = assess(root, branch)
     if state["branch"] is None:
         return 1, [Line("warn", f"{NOTICE_PREFIX} the checkout is on a detached HEAD; switch to a branch first.")]
     if state["target"] is None:
+        if state["explicit"]:
+            return 1, [
+                Line(
+                    "ok",
+                    f"{NOTICE_PREFIX} no remote branch {branch!r}; known: "
+                    f"{', '.join(remote_branches(root)) or 'none'}.",
+                )
+            ]
         return 0, [
             Line(
                 "ok",
@@ -218,7 +248,7 @@ def check_lines(root: Path) -> tuple[int, list[Line]]:
             )
         ]
     lines = state_lines(state)
-    if state["upstream"] is None and state["behind"]:
+    if state["upstream"] is None and state["behind"] and not state["explicit"]:
         lines.append(
             Line(
                 "ok",
@@ -228,15 +258,23 @@ def check_lines(root: Path) -> tuple[int, list[Line]]:
     return 0, lines
 
 
-def apply_lines(root: Path) -> tuple[int, list[Line]]:
-    """Fast-forward the checkout to its upstream when that is safe."""
+def apply_lines(root: Path, branch: str | None = None) -> tuple[int, list[Line]]:
+    """Fast-forward the checkout to its upstream or a named branch when that is safe."""
     if not is_checkout(root):
         return 0, [Line("ok", f"{NOTICE_PREFIX} {root} is not a git checkout; there is nothing to update.")]
     fetch(root, timeout=30)
-    state = assess(root)
+    state = assess(root, branch)
     if state["branch"] is None:
         return 1, [Line("warn", f"{NOTICE_PREFIX} the checkout is on a detached HEAD; switch to a branch first.")]
     if state["target"] is None:
+        if state["explicit"]:
+            return 1, [
+                Line(
+                    "ok",
+                    f"{NOTICE_PREFIX} no remote branch {branch!r}; known: "
+                    f"{', '.join(remote_branches(root)) or 'none'}.",
+                )
+            ]
         return 0, [
             Line(
                 "ok",
@@ -246,7 +284,7 @@ def apply_lines(root: Path) -> tuple[int, list[Line]]:
     if state["behind"] == 0:
         return 0, state_lines(state) + [Line("ok", f"{NOTICE_PREFIX} nothing to update.")]
     lines = state_lines(state)
-    if state["upstream"] is None:
+    if state["upstream"] is None and not state["explicit"]:
         lines.append(
             Line(
                 "ok",
@@ -282,7 +320,10 @@ def apply_lines(root: Path) -> tuple[int, list[Line]]:
         )
         lines += [Line("ok", f"  {line}") for line in dirty.splitlines()]
         return 1, lines
-    done = git(root, "pull", "--quiet", "--ff-only", timeout=PULL_TIMEOUT)
+    if state["explicit"]:
+        done = git(root, "merge", "--quiet", "--ff-only", state["target"], timeout=PULL_TIMEOUT)
+    else:
+        done = git(root, "pull", "--quiet", "--ff-only", timeout=PULL_TIMEOUT)
     if done is None or done.returncode != 0:
         detail = (done.stderr or done.stdout).strip() if done else "git did not run"
         lines.append(Line("error", f"{NOTICE_PREFIX} fast-forward failed: {detail}"))
@@ -298,16 +339,16 @@ def print_lines(lines: list[Line]) -> None:
         print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
 
 
-def describe(root: Path) -> int:
+def describe(root: Path, branch: str | None = None) -> int:
     """Report whether an update is available; change nothing but remote refs."""
-    code, lines = check_lines(root)
+    code, lines = check_lines(root, branch)
     print_lines(lines)
     return code
 
 
-def update(root: Path) -> int:
-    """Fast-forward the checkout to its upstream when that is safe."""
-    code, lines = apply_lines(root)
+def update(root: Path, branch: str | None = None) -> int:
+    """Fast-forward the checkout to its upstream or a named branch when that is safe."""
+    code, lines = apply_lines(root, branch)
     print_lines(lines)
     return code
 
@@ -319,6 +360,8 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--check", action="store_true", help="report whether an update is available; change nothing")
+    parser.add_argument("--branch", metavar="NAME",
+                        help="compare with and fast-forward to origin/NAME instead of the upstream")
     parser.add_argument("--notify", action="store_true", help="print the cached update notice (used by the launcher)")
     args = parser.parse_args()
     root = checkout_root()
@@ -327,8 +370,8 @@ def main() -> int:
             notify()
             return 0
         if args.check:
-            return describe(root)
-        return update(root)
+            return describe(root, args.branch)
+        return update(root, args.branch)
     except KeyboardInterrupt:
         return 130
 

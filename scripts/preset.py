@@ -405,6 +405,21 @@ def plan_install(
     )
 
 
+def dry_run_lines(name: str, plan: InstallPlan) -> list[str]:
+    """What `preset install --dry-run` reports: every destination, nothing written."""
+    lines = [f"Would install preset {name!r} (nothing is written):"]
+    if plan.skills:
+        lines.append(f"  skills into {plan.target}:")
+        for skill in plan.skills:
+            marker = " (replaces existing)" if os.path.lexists(plan.target / skill) else ""
+            lines.append(f"    {skill}{marker}")
+    for setting, dest in plan.setting_dests.items():
+        marker = " (replaces existing)" if os.path.lexists(dest) else ""
+        lines.append(f"  setting {setting} -> {dest}{marker}")
+    lines.append("  and record the install in the catalog")
+    return lines
+
+
 def execute_install(library: Path, catalog: dict, plan: InstallPlan) -> InstallOutcome:
     """Stage, copy and record the install; report the exact CLI lines."""
     target = plan.target
@@ -512,6 +527,9 @@ def cmd_install(args: argparse.Namespace) -> int:
     except Refusal as refusal:
         print(refusal, file=sys.stderr)
         return 1
+    if args.dry_run:
+        print("\n".join(dry_run_lines(args.name, plan)))
+        return 0
     outcome = execute_install(library, catalog, plan)
     for line in outcome.lines:
         print(line.message, file=sys.stderr if line.level == "error" else sys.stdout)
@@ -552,6 +570,8 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("name", help="preset name to install")
     install.add_argument("--to", required=True, metavar="DIR",
                           help="directory to install skills into (e.g. ~/.claude/skills)")
+    install.add_argument("--dry-run", action="store_true",
+                          help="show what would be installed where, then stop")
     install.add_argument("--force", action="store_true",
                           help="replace whatever already exists at every destination")
     common.add_library_argument(install)
@@ -593,6 +613,7 @@ def _probe_parser(command: str | None = None) -> argparse.ArgumentParser:
     elif command == "install":
         probe.add_argument("name", nargs="?")
         probe.add_argument("--to")
+        probe.add_argument("--dry-run", action="store_true")
         probe.add_argument("--force", action="store_true")
     return probe
 
@@ -623,7 +644,7 @@ def _prompt(prompt, argv):
         if command == "show":
             return preset_flows.show_flow(prompt, ctx)
         if command == "install" and not probed.force:
-            return preset_flows.install_flow(prompt, ctx, probed.name, probed.to)
+            return preset_flows.install_flow(prompt, ctx, probed.name, probed.to, probed.dry_run)
         return None  # list, or an option the flow cannot honor
 
     # Second pass: the named subcommand's own option set, strictly. A command

@@ -140,6 +140,64 @@ class UpdateTests(SandboxCase):
             self.assertEqual(run.code, 0, run.err)
             self.assertIn("not a git checkout", run.out)
 
+    # ---- --branch ---------------------------------------------------------
+
+    def make_branch(self, name: str, file: str = "release.txt") -> None:
+        self.git(self.work, "switch", "-q", "-c", name)
+        (self.work / file).write_text(f"{name}\n")
+        self.git(self.work, "add", "-A")
+        self.git(self.work, "commit", "-q", "-m", f"{name} work")
+        self.git(self.work, "push", "-q", "origin", name)
+        self.git(self.work, "switch", "-q", "main")
+
+    def test_branch_override_fast_forwards_to_named_branch(self):
+        self.make_branch("release")
+        run = self.update_cmd("--branch", "release")
+        self.assertEqual(run.code, 0, run.err + run.out)
+        self.assertIn("updated branch main to origin/release", run.out)
+        self.assertTrue((self.checkout / "release.txt").is_file())
+        self.assertEqual(self.head(), self.git(self.work, "rev-parse", "release").stdout.strip())
+
+    def test_branch_override_check_reports_and_changes_nothing(self):
+        self.make_branch("release")
+        before = self.head()
+        run = self.update_cmd("--check", "--branch", "release")
+        self.assertEqual(run.code, 0, run.err)
+        self.assertIn("1 commit(s) behind origin/release", run.out)
+        self.assertIn("update --branch release", run.out)
+        self.assertEqual(self.head(), before)
+
+    def test_branch_override_unknown_branch_lists_known_ones(self):
+        run = self.update_cmd("--branch", "nope")
+        self.assertEqual(run.code, 1)
+        self.assertIn("no remote branch 'nope'", run.out)
+        self.assertIn("origin/main", run.out)
+
+    def test_branch_override_refuses_local_commits(self):
+        (self.checkout / "local.txt").write_text("local\n")
+        self.git(self.checkout, "add", "-A")
+        self.git(self.checkout, "commit", "-q", "-m", "local work")
+        before = self.head()
+        self.make_branch("release")
+        run = self.update_cmd("--branch", "release")
+        self.assertEqual(run.code, 1)
+        self.assertIn("local commits", run.out)
+        self.assertEqual(self.head(), before)
+        self.assertTrue((self.checkout / "local.txt").is_file())
+
+    def test_branch_override_updates_a_merged_branch_to_main(self):
+        # The motivating case: feat/x was merged into main and its upstream is gone.
+        self.make_branch("feature", file="feature.txt")
+        self.git(self.work, "merge", "-q", "--no-ff", "-m", "Merge feature", "feature")
+        self.git(self.work, "push", "-q", "origin", "main")
+        self.git(self.checkout, "fetch", "-q")
+        self.git(self.checkout, "switch", "-q", "feature")
+        self.git(self.checkout, "branch", "--unset-upstream")
+        main_tip = self.git(self.work, "rev-parse", "main").stdout.strip()
+        run = self.update_cmd("--branch", "main")
+        self.assertEqual(run.code, 0, run.err + run.out)
+        self.assertEqual(self.head(), main_tip)
+
     # ---- the cached notice -----------------------------------------------
 
     def test_notify_is_silent_without_a_terminal(self):

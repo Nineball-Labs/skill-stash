@@ -52,7 +52,6 @@ CASES = {
     "missing option and positional (subparser)": ("preset", ["install"]),
     "missing required option (subparser)": ("preset", ["install", "frontend"]),
     "missing sources": ("import-settings", []),
-    "missing project": ("setup", []),
     "invalid choice": ("library", ["show", "alpha", "--kind", "bogus"]),
     "unknown option": ("preset", ["install", "frontend", "--to", "X", "--bogus"]),
     "unknown option (top level)": ("save-skill", ["demo", "--bogus"]),

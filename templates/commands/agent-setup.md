@@ -22,3 +22,8 @@ $ARGUMENTS
    before adding `--force`.
 5. Report the files it wrote and remind me to restart OpenCode so the new
    agents load.
+
+For a machine-wide install instead of one project, add `--global` and omit the
+directory: `stash-skill setup --global` installs the team into
+`~/.config/opencode` (agents, `/agent-setup`, routing, and the instructions
+entry in `opencode.json`).

@@ -160,10 +160,11 @@ HELP = {
     ),
     "setup": literal(
         """\
-        usage: stash-skill setup [-h] [--models] [--detect] [--set KEY=VALUE]
-                                 [--model ROLE=MODEL] [--yes] [--force] [--no-claude]
+        usage: stash-skill setup [-h] [--global] [--models] [--roles-only] [--detect]
+                                 [--set KEY=VALUE] [--model ROLE=MODEL] [--yes]
+                                 [--force] [--no-claude] [--save NAME] [--from NAME]
                                  [--library-dir DIR]
-                                 project
+                                 [project]
 
         Set up agent roles for a project: profile first, then a model per role.
 
@@ -181,13 +182,31 @@ HELP = {
         <library>/templates/ replaces the built-in one. Every destination is checked
         before anything is written. --models changes only the model choices: the role
         table in routing.md and each agent's `model:` line, keeping your other edits.
+        --roles-only adds agent files for roles in roles.json that an existing setup
+        lacks (asking one model question per new role) and extends the role table,
+        leaving the existing roles and their agents untouched. --save NAME stores the
+        profile and models in <library>/setups/NAME.json (with a catalog entry), and
+        --from NAME starts from a stored one, re-rendering the files from the current
+        templates.
+
+        With --global there is no project directory: the same files are generated in
+        <config>/opencode/agent-setup (the XDG config directory, usually
+        ~/.config) and then installed for every project: agents in
+        <config>/opencode/agents/, the command in commands/, routing.md next to
+        opencode.json, and an instructions entry merged into opencode.json (all other
+        settings are kept; default_agent becomes orchestrator only when it is unset).
 
         positional arguments:
-          project             project directory to set up (for example .)
+          project             project directory to set up (for example .); omit with
+                              --global
 
         options:
           -h, --help          show this help message and exit
+          --global            install for every project in the OpenCode config
+                              directory instead of one project
           --models            only change the model for each role in an existing setup
+          --roles-only        only add roles from roles.json that the project is
+                              missing
           --detect            print the detected profile and current models as JSON;
                               write nothing
           --set KEY=VALUE     set a profile value without asking (project_name,
@@ -199,13 +218,16 @@ HELP = {
                               --model or setup.json
           --force             replace generated files that already exist and differ
           --no-claude         do not add the routing import to CLAUDE.md
+          --save NAME         also save this project's profile and models in the
+                              library
+          --from NAME         start from a saved setup's profile and models
           --library-dir DIR   where saved content is stored (default:
                               ${XDG_DATA_HOME:-~/.local/share}/skill-stash)
         """
     ),
     "update": literal(
         """\
-        usage: stash-skill update [-h] [--check] [--notify]
+        usage: stash-skill update [-h] [--check] [--branch NAME] [--notify]
 
         Check for and install updates of the stash-skill checkout (Git fast-forward only).
 
@@ -214,6 +236,8 @@ HELP = {
 
           update --check    report whether the checkout is behind; change nothing
           update            fast-forward the checkout to its upstream if it is behind
+          update --branch NAME
+                            fast-forward to origin/NAME instead (for a merged branch)
           update --notify   (used by the launcher) print one cached "update available"
                             line at most once a day on an interactive terminal
 
@@ -222,9 +246,11 @@ HELP = {
         alone. Set SKILL_STASH_UPDATE_CHECK=off to disable the automatic check.
 
         options:
-          -h, --help  show this help message and exit
-          --check     report whether an update is available; change nothing
-          --notify    print the cached update notice (used by the launcher)
+          -h, --help     show this help message and exit
+          --check        report whether an update is available; change nothing
+          --branch NAME  compare with and fast-forward to origin/NAME instead of the
+                         upstream
+          --notify       print the cached update notice (used by the launcher)
         """
     ),
 }

@@ -307,7 +307,10 @@ def _install_review(prompt: Prompter, plan) -> str:
     return "\n".join(rows)
 
 
-def _install(prompt: Prompter, ctx: Context, entry: dict, target: str | None = None) -> int:
+def _install(
+    prompt: Prompter, ctx: Context, entry: dict, target: str | None = None,
+    dry_run: bool = False,
+) -> int:
     """Type a destination (unless one was given), preflight, review, confirm, install."""
     name = entry["name"]
     catalog = _load(prompt, ctx)
@@ -356,6 +359,10 @@ def _install(prompt: Prompter, ctx: Context, entry: dict, target: str | None = N
     prompt.note(_install_review(prompt, plan), title="Install this preset?")
     if not prompt.confirm(f"Install preset {name!r}?", default=False):
         prompt.summary(["Nothing installed."])
+        return 0
+
+    if dry_run:
+        prompt.summary(PRESET.dry_run_lines(name, plan))
         return 0
 
     catalog = _load(prompt, ctx)  # the ledger is written into the current catalog
@@ -455,13 +462,14 @@ def show_flow(prompt: Prompter, ctx: Context) -> int:
 
 
 def install_flow(
-    prompt: Prompter, ctx: Context, name: str | None = None, target: str | None = None
+    prompt: Prompter, ctx: Context, name: str | None = None, target: str | None = None,
+    dry_run: bool = False,
 ) -> int:
     """`preset install`: pick a preset (unless named) and install it."""
     entry = _pick(prompt, ctx, "Cannot install", name)
     if entry is None:
         return 1
-    return _install(prompt, ctx, entry, target)
+    return _install(prompt, ctx, entry, target, dry_run)
 
 
 def submenu_flow(prompt: Prompter, ctx: Context) -> int:

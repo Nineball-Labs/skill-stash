@@ -22,6 +22,8 @@ UPDATE = PROJECT / "scripts" / "update.py"
 SETUP = PROJECT / "scripts" / "setup.py"
 LIBRARY = PROJECT / "scripts" / "library.py"
 DOCTOR = PROJECT / "scripts" / "doctor.py"
+SYNC = PROJECT / "scripts" / "sync.py"
+COMPLETION = PROJECT / "scripts" / "completion.py"
 LAUNCHER = PROJECT / "stash-skill"
 INSTALLER = PROJECT / "install-stash-skill"
 

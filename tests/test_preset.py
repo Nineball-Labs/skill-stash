@@ -292,6 +292,40 @@ class PresetTests(SandboxCase):
         self.assertEqual(forced.code, 0, forced.err)
         self.assertEqual((self.target / "alpha" / "SKILL.md").read_text(), "# Demo\n")
 
+    def test_install_dry_run_lists_destinations_and_writes_nothing(self):
+        self.add_env_preset()
+        run = self.preset("install", "env", "--to", str(self.target), "--dry-run",
+                          "--library-dir", str(self.lib))
+        self.assertEqual(run.code, 0, run.err)
+        self.assertIn("Would install preset 'env' (nothing is written):", run.out)
+        self.assertIn(f"skills into {self.target}:", run.out)
+        self.assertIn("alpha", run.out)
+        self.assertIn(f"setting claude-global -> {self.live_settings()}", run.out)
+        self.assertIn("record the install in the catalog", run.out)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.presets()[0]["installs"], [])
+
+    def test_install_dry_run_still_refuses_conflicts(self):
+        self.add_env_preset()
+        self.target.mkdir(parents=True)
+        (self.target / "alpha").mkdir()
+        run = self.preset("install", "env", "--to", str(self.target), "--dry-run",
+                          "--library-dir", str(self.lib))
+        self.assertEqual(run.code, 1)
+        self.assertIn("Refused: destination already exists", run.err)
+        self.assertIn("alpha", run.err)
+
+    def test_install_dry_run_marks_replacements_with_force(self):
+        self.add_env_preset()
+        self.target.mkdir(parents=True)
+        (self.target / "alpha").mkdir()
+        run = self.preset("install", "env", "--to", str(self.target), "--dry-run", "--force",
+                          "--library-dir", str(self.lib))
+        self.assertEqual(run.code, 0, run.err)
+        self.assertIn("alpha (replaces existing)", run.out)
+        self.assertTrue((self.target / "alpha").is_dir())
+        self.assertEqual(self.presets()[0]["installs"], [])
+
     def test_install_records_ledger_and_dedupes_same_location(self):
         self.save("alpha")
         self.preset("add", "frontend", "alpha", "--library-dir", str(self.lib))
